@@ -40,7 +40,8 @@ yes_ "設定ファイルのひな形を作る" test -f "$HOME/.yt-downloader/con
 # --------------------------------------------
 section "時間の入力 (_is_valid_time / _to_seconds / _fmt_time)"
 for t in 0 90 1:30 01:30 1:20:00 12:05:09; do yes_ "「$t」は正しい" _is_valid_time "$t"; done
-for t in "" 1:3 1:300 a:00 1:2:3:4 -1; do no_ "「$t」は誤り" _is_valid_time "$t"; done
+for t in "" 1:3 1:300 a:00 1:2:3:4 -1 1:75 0:99 1:60:00; do no_ "「$t」は誤り" _is_valid_time "$t"; done
+yes_ "100:00（100 分）は正しい" _is_valid_time "100:00"
 eq "08:09 は 489 秒（8進数と誤解しない）" "$(_to_seconds 08:09)" "489"
 eq "1:20:00 は 4800 秒"                    "$(_to_seconds 1:20:00)" "4800"
 eq "65 秒は 1:05"                          "$(_fmt_time 65)" "1:05"
@@ -57,6 +58,12 @@ for u in "https://www.youtube.com/playlist?list=PL1" "https://www.youtube.com/@s
          "https://www.youtube.com/@someone/videos" "https://www.youtube.com/channel/UC1"; do
   yes_ "プレイリスト・チャンネル: $u" is_collection_url "$u"
 done
+# YouTube 以外のサイトは判定しない（/@名前/ が動画1本の URL に入るサイトがあるため）
+for u in "https://www.tiktok.com/@someone/video/7412345678901234567" "https://mastodon.social/@user/112233" \
+         "https://example.com/c/video123" "https://notyoutube.com/@someone"; do
+  no_ "YouTube 以外は弾かない: $u" is_collection_url "$u"
+done
+yes_ "music.youtube.com のプレイリストは弾く" is_collection_url "https://music.youtube.com/playlist?list=PL1"
 
 # --------------------------------------------
 section "貼り付けたパスの整形 (_clean_path)"
@@ -71,6 +78,15 @@ section "ファイル名 (_trim_bytes / _unique_path)"
 long=$(printf 'あ%.0s' {1..100})   # 300 バイト
 t=$(_trim_bytes "$long" 180)
 eq "日本語を文字の途中で切らずに 180 バイト以内にする" "$(printf '%s' "$t" | wc -c)" "180"
+# 文字の途中で切らないことは、UTF-8 の環境で確かめる（181 バイト指定でも 180 バイト = 60 文字で止まる）
+if locale -a 2>/dev/null | grep -qiE '^C\.utf-?8$'; then
+  # shellcheck disable=SC2030,SC2031
+  eq "181 バイト指定でも文字の途中では切らない" \
+     "$( ( export LC_ALL=C.UTF-8; t=$(_trim_bytes "$long" 181); printf '%s' "$t" | wc -c ) )" "180"
+  # shellcheck disable=SC2030,SC2031
+  eq "バイト数を数えたあとも、文字単位の扱いに戻っている" \
+     "$( ( export LC_ALL=C.UTF-8; _byte_len "あい"; x="あい"; echo "$REPLY/${#x}" ) )" "6/2"
+fi
 d=$(mktemp -d); touch "$d/曲.mp3" "$d/曲 (2).mp3"
 eq "同じ名前があれば番号を付ける" "$(_unique_path "$d" 曲 mp3)" "$d/曲 (3).mp3"
 rm -rf "$d"
@@ -91,6 +107,9 @@ eq "空白と引用符を許す"               "$STREAM_FORMAT" 'bv*[height<=720
 eq "数字でない値は無視する"           "$CD_MAX_SECONDS" "4800"
 eq "空の値は無視する"                 "$LISTEN_FORMAT" "ba/b"
 no_ "知らない項目は実行しない"        test -e /tmp/should-not-exist
+printf 'SEARCH_COUNT=30 # 多めに\nSTREAM_FORMAT='"'"'best'"'"'   # メモ\n' > "$CONFIG_FILE"; SEARCH_COUNT=15; load_config
+eq "値のうしろの # メモ は読み飛ばす（数値）"   "$SEARCH_COUNT" "30"
+eq "値のうしろの # メモ は読み飛ばす（引用符）" "$STREAM_FORMAT" "best"
 printf 'SEARCH_COUNT=999\n' > "$CONFIG_FILE"; SEARCH_COUNT=15; load_config
 eq "範囲外の件数は無視する"           "$SEARCH_COUNT" "15"
 
@@ -106,6 +125,35 @@ yes_ "空の CD タイトルは「CD 日付」"      grep -q "TITLE \"CD $(date 
 yes_ "空の曲名は「トラック 番号」"        grep -q 'TITLE "トラック 2"' "$toc"
 yes_ "アーティストが1人ならその人で埋める" test "$(grep -c 'PERFORMER "A"' "$toc")" -eq 3
 rm -f "$toc"
+
+# --------------------------------------------
+section "手元のファイルの一覧 (pick_from_folder)"
+# 「.」で始まるフォルダの下を指定しても一覧に出る。隠しファイル・隠しフォルダの中身は出ない
+d=$(mktemp -d); mkdir -p "$d/.config/music/sub" "$d/.config/music/.hide"
+touch "$d/.config/music/a.mp3" "$d/.config/music/sub/b.m4a" "$d/.config/music/.hide/c.mp3" \
+      "$d/.config/music/.d.mp3" "$d/.config/music/memo.txt"
+out=$( ( fzf() { cat; }; wait_key() { :; }; pick_from_folder "$d/.config/music" >/dev/null 2>&1
+         printf '%s\n' "${LOCAL_FILES[@]##*/}" | sort | tr '\n' ' ' ) )
+eq "隠しフォルダの下でも一覧に出る（隠しファイルは除く）" "$out" "a.mp3 b.m4a "
+rm -rf "$d"
+
+# --------------------------------------------
+section "タグの読み取り (_tag)"
+# Opus / OGG はタグが音声の側に付いている。ファイル全体に無ければ、そちらを読む
+out=$( ( ffprobe() { case "$*" in *format_tags*) ;; *stream_tags*) echo "曲名" ;; esac; }; _tag x.opus title ) )
+eq "ファイル全体に無ければ音声の側のタグを読む" "$out" "曲名"
+out=$( ( ffprobe() { case "$*" in *format_tags*) echo "全体" ;; *stream_tags*) echo "音声側" ;; esac; }; _tag x.mp3 title ) )
+eq "ファイル全体にあればそちらを使う" "$out" "全体"
+
+# --------------------------------------------
+section "まとめて保存の中断 (batch_download)"
+# do_download の戻り値: 0 保存 / 1 失敗 / 2 中断 / 3 既にある。中断したら残りはやめる
+out=$( ( ask_download_options() { DL_LABEL=x; return 0; }; fzf_menu() { echo "AUDIO    まとめて音声保存"; }
+         wait_key() { :; }; n=0
+         do_download() { n=$((n + 1)); case "$n" in 1) return 0 ;; 2) return 3 ;; 3) return 2 ;; *) return 0 ;; esac; }
+         batch_download $'a\tid1\tnot_live' $'b\tid2\tnot_live' $'c\tid3\tnot_live' $'d\tid4\tnot_live' $'e\tid5\tnot_live' 2>&1 ) )
+yes_ "中断したら残りの本数を知らせる"       grep -q "残りの 3 本は保存していません" <<< "$out"
+yes_ "保存できた本数・既にあった本数を数える" grep -q "保存: 1 本 / 既にあった: 1 本 / うまくいかなかった: 0 本" <<< "$out"
 
 # --------------------------------------------
 section "クリップボード (copy_to_clipboard)"

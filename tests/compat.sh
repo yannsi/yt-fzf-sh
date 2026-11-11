@@ -112,7 +112,7 @@ import sys
 import yt_dlp
 stream_fmt, listen_fmt, loudnorm = sys.argv[1:4]
 cases = {
-    '再生': ['-q', '--no-warnings', '--no-playlist', '--socket-timeout', '10',
+    '再生': ['-q', '--no-warnings', '--no-playlist', '--playlist-items', '1', '--socket-timeout', '10',
              '-f', stream_fmt, '--merge-output-format', 'mkv', '-o', '-'],
     '音声のみ再生': ['-f', listen_fmt],
     '配信の確認': ['--no-playlist', '--playlist-items', '1', '--skip-download',
@@ -203,6 +203,18 @@ if ffmpeg -nostdin -hide_banner -loglevel error -f lavfi -i "sine=frequency=440:
   ok "音量正規化と CD 用 WAV（4 秒に延ばす）の変換が通る"
 else
   ng "音量正規化と CD 用 WAV の変換に失敗した"
+fi
+# ジャケット画像の引き継ぎと、音声をそのまま写す切り出し（手元のファイルの加工で使う）
+if ffmpeg -nostdin -hide_banner -loglevel error -f lavfi -i "color=c=red:s=64x64:d=1" -frames:v 1 "$tmp/c.jpg" \
+   && ffmpeg -nostdin -hide_banner -loglevel error -f lavfi -i "sine=frequency=440:duration=6" -i "$tmp/c.jpg" \
+        -map 0:a -map 1:v -c:v copy -disposition:v attached_pic "$tmp/a.mp3" \
+   && ffmpeg -nostdin -hide_banner -loglevel error -ss 1 -i "$tmp/a.mp3" -map_metadata 0 \
+        -map 0:a:0 -map 0:v:0 -c:v copy -disposition:v:0 attached_pic -t 3 -c:a copy "$tmp/b.mp3" \
+   && ffprobe -v error -select_streams v -show_entries stream_disposition=attached_pic -of csv=p=0 "$tmp/b.mp3" | grep -qx 1 \
+   && [[ "$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$tmp/b.mp3" | cut -d. -f1)" == "3" ]]; then
+  ok "ジャケット画像を引き継いだまま、音声をそのまま写して切り出せる"
+else
+  ng "ジャケット画像の引き継ぎ、または音声をそのまま写す切り出しに失敗した"
 fi
 rm -rf "$tmp"
 

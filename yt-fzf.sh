@@ -8,7 +8,7 @@
 
 # --- 設定 ---
 # バージョン（PKGBUILD の pkgver と同じ値にする）
-VERSION="1.2.2"
+VERSION="1.2.3"
 
 CONFIG_DIR="${HOME}/.yt-downloader"
 LAST_DIR_FILE="${CONFIG_DIR}/.last_dir"
@@ -120,9 +120,13 @@ load_config() {
         [[ "$line" =~ ^[[:space:]]*([A-Z_]+)[[:space:]]*=[[:space:]]*(.*)$ ]] || continue
         key="${BASH_REMATCH[1]}"
         value="${BASH_REMATCH[2]}"
-        value="${value%"${value##*[![:space:]]}"}"   # 末尾の空白を除く
-        if [[ "$value" =~ ^\"(.*)\"$ || "$value" =~ ^\'(.*)\'$ ]]; then
+        # 引用符で囲んだ値は中身だけを取り出す。値の後ろの「 # メモ」は読み飛ばす
+        # （以前は「SEARCH_COUNT=30 # 多めに」と書くと、数字でないとして黙って無視していた）
+        if [[ "$value" =~ ^\"([^\"]*)\"[[:space:]]*(#.*)?$ || "$value" =~ ^\'([^\']*)\'[[:space:]]*(#.*)?$ ]]; then
             value="${BASH_REMATCH[1]}"
+        else
+            value="${value%%[[:space:]]#*}"
+            value="${value%"${value##*[![:space:]]}"}"   # 末尾の空白を除く
         fi
         case "$key" in
             STREAM_FORMAT|LISTEN_FORMAT)
@@ -253,6 +257,10 @@ copy_to_clipboard() {
 # 全体を指す URL なら 0、動画1本（または判断できない）なら 1 を返す。
 is_collection_url() {
     local url="$1"
+    # YouTube 以外のサイトは判定しない。TikTok（/@名前/video/…）や Mastodon（/@名前/番号）は
+    # 動画1本の URL なのに「/@」があるだけでチャンネルと誤って弾いていたため。
+    # ほかのサイトのプレイリストがすり抜けても、--playlist-items 1 で先頭の1本だけになる
+    [[ "$url" =~ ^([a-zA-Z]+://)?([a-zA-Z0-9-]+\.)*(youtube\.com|youtu\.be|youtube-nocookie\.com)([/:?#]|$) ]] || return 1
     # watch?v=… / youtu.be/… / shorts/… / live/… / embed/… は動画1本
     # （&list= が付いていても、保存されるのはその1本だけ）
     [[ "$url" =~ ([?\&]v=|youtu\.be/|/shorts/|/live/|/embed/) ]] && return 1
@@ -260,8 +268,9 @@ is_collection_url() {
 }
 
 # 時間(秒 / 分:秒 / 時:分:秒)が正しい形式かどうかを判定
+# 「:」で区切ったあとの分・秒は 00〜59 の2桁。先頭は何桁でもよい（100:00 = 100 分）
 _is_valid_time() {
-    [[ "$1" =~ ^(([0-9]+:)?[0-9]{1,2}:[0-9]{2}|[0-9]+)$ ]]
+    [[ "$1" =~ ^([0-9]+|[0-9]+:[0-5][0-9](:[0-5][0-9])?)$ ]]
 }
 
 # 時間を秒数に変換（"08" などを 8 進数と誤解しないよう 10# を付ける）
@@ -308,7 +317,7 @@ prompt_range_input() {
         end="${input##*-}"
 
         if ! _is_valid_time "$start" || ! _is_valid_time "$end"; then
-            show_status "$C_ERR" "時間の形式が正しくありません。分:秒（例 1:30）または 時:分:秒（例 1:20:00）で入力してください" >&2
+            show_status "$C_ERR" "時間の形式が正しくありません。分:秒（例 1:30）または 時:分:秒（例 1:20:00）で入力してください（秒は 00〜59）" >&2
             sleep 1.5
             continue
         fi
@@ -434,7 +443,7 @@ play_stream() {
     #   取得時の IP との一致を満たせず、403 Forbidden で再生できないことがあるため）
     # mkv で結合して流す（mp4 は途中から読めないのでパイプでは再生できない）
     : > "$TEMP_PLAYLOG"
-    yt-dlp -q --no-warnings --no-playlist --socket-timeout 10 \
+    yt-dlp -q --no-warnings --no-playlist --playlist-items 1 --socket-timeout 10 \
         -f "$format" --merge-output-format mkv \
         -o - "$url" 2>> "$TEMP_PLAYLOG" \
     | mpv \
@@ -452,7 +461,12 @@ play_stream() {
     printf '\033[1A\r\033[2K'
 
     # yt-dlp が取得に失敗した場合も、mpv は何も受け取れずに失敗で終わる
-    _report_play_result "$rc" "URL を確認してください。$(ytdlp_update_cmd) で yt-dlp を更新すると直ることがあります。$(js_runtime_hint)"
+    # （案内文は失敗したときだけ作る。更新コマンドを調べるのに pacman を呼ぶため）
+    local hint=""
+    if [ "$rc" -ne 0 ] && [ "$rc" -ne 4 ]; then
+        hint="URL を確認してください。$(ytdlp_update_cmd) で yt-dlp を更新すると直ることがあります。$(js_runtime_hint)"
+    fi
+    _report_play_result "$rc" "$hint"
 }
 
 # 手元のファイルを mpv で再生する（複数なら続けて再生）
@@ -615,8 +629,31 @@ ask_download_options() {
 
 # ask_download_options で決めた設定で1本ダウンロードし、結果を表示する。
 #   $1 = URL / $2 = video / audio / $3 = 保存先フォルダ / $4 = yes なら最後にキー入力を待つ
-# 保存できたら 0、失敗・スキップなら 1 を返す。
+# 戻り値: 0 = 保存できた / 1 = 失敗 / 2 = Ctrl+C で中断 / 3 = 同じ名前のファイルがあって保存しなかった
+#
+# Ctrl+C は yt-dlp にも届いて止まるが、yt-dlp は「失敗」として普通に終わるので、
+# そのままでは中断と失敗の区別がつかない（まとめて保存では次の動画に進んでしまっていた）。
+# ダウンロードの間だけ Ctrl+C を記録して、中断だと分かるようにする。
+# （手元のファイルの加工でも同じ仕組みを使う。ffmpeg も Ctrl+C で「失敗」として終わるため）
+USER_INTERRUPTED=0
 do_download() {
+    USER_INTERRUPTED=0
+    trap 'USER_INTERRUPTED=1' INT
+    _do_download "$@"
+    local rc=$?
+    trap - INT
+    USER_INTERRUPTED=0
+    return "$rc"
+}
+
+_dl_interrupted_report() {
+    show_status "$C_ERR" "中断しました（Ctrl+C）"
+    echo "  途中までのファイル（.part）が残ることがあります。同じ設定でもう一度保存すると、続きから始まります。"
+    [ "$1" == "yes" ] && wait_key
+    return 2
+}
+
+_do_download() {
     local url="$1" mode="$2" output_dir="$3" wait="$4"
 
     # --- ダウンロード実行 ---
@@ -647,6 +684,11 @@ do_download() {
     local exit_code=$?
     echo ""
 
+    if [ "$USER_INTERRUPTED" -eq 1 ]; then
+        _dl_interrupted_report "$wait"
+        return 2
+    fi
+
     if [ "$exit_code" -ne 0 ]; then
         show_status "$C_ERR" "ダウンロードに失敗しました"
         echo "上記のエラーメッセージを確認してください（$(ytdlp_update_cmd) で yt-dlp を更新すると直ることがあります）。"
@@ -660,6 +702,7 @@ do_download() {
     if [ -z "$saved" ] || [ ! -f "$saved" ]; then
         show_status "$C_ERR" "保存されたファイルを確認できませんでした"
         echo "  保存先フォルダ: $output_dir"
+        echo "  上に「does not pass filter」と出ている場合は、ライブ配信中・配信開始前の動画です（保存できません）。"
         [ "$wait" == "yes" ] && wait_key
         return 1
     fi
@@ -670,12 +713,17 @@ do_download() {
         echo "  既存ファイル: $saved"
         echo "  作り直す場合は、既存ファイルを削除するか名前を変えてから実行してください。"
         [ "$wait" == "yes" ] && wait_key
-        return 1
+        return 3
     fi
 
     if [ "$DL_DO_NORM" -eq 1 ]; then
         show_status "$C_MAIN" "[ 音量を正規化中 ]"
         if ! normalize_file "$saved"; then
+            if [ "$USER_INTERRUPTED" -eq 1 ]; then
+                echo "  音量の正規化の前で止めました。ダウンロードしたファイルは残っています: $saved"
+                _dl_interrupted_report "$wait"
+                return 2
+            fi
             show_status "$C_ERR" "音量の正規化に失敗しました（ダウンロードしたファイルはそのまま残っています）"
             echo "  保存先: $saved"
             [ "$wait" == "yes" ] && wait_key
@@ -709,7 +757,7 @@ run_download() {
 batch_download() {
     local -a lines=("$@")
     local count=${#lines[@]} choice mode line title id status
-    local i ok=0 fail=0 skip=0
+    local i ok=0 fail=0 skip=0 exist=0 stopped=0 rc
 
     choice=$(fzf_menu "まとめて保存  |  ${count} 本の動画" \
         "VIDEO    まとめて動画保存" \
@@ -734,17 +782,23 @@ batch_download() {
             skip=$((skip + 1))
             continue
         fi
-        if do_download "https://www.youtube.com/watch?v=$id" "$mode" "$TARGET_DIR" no; then
-            ok=$((ok + 1))
-        else
-            fail=$((fail + 1))
-        fi
+        do_download "https://www.youtube.com/watch?v=$id" "$mode" "$TARGET_DIR" no
+        rc=$?
+        case "$rc" in
+            0) ok=$((ok + 1)) ;;
+            2) stopped=1; break ;;      # Ctrl+C: 残りの動画もやめる
+            3) exist=$((exist + 1)) ;;
+            *) fail=$((fail + 1)) ;;
+        esac
     done
 
     echo ""
-    show_status "$C_OK" "[ まとめて保存 終了 ]  保存: ${ok} 本 / うまくいかなかった: ${fail} 本 / 対象外: ${skip} 本"
+    if [ "$stopped" -eq 1 ]; then
+        show_status "$C_ERR" "[ まとめて保存 中断 ]  残りの $((count - i)) 本は保存していません"
+    fi
+    show_status "$C_OK" "[ まとめて保存 終了 ]  保存: ${ok} 本 / 既にあった: ${exist} 本 / うまくいかなかった: ${fail} 本 / 対象外: ${skip} 本"
     echo "  保存先: $TARGET_DIR"
-    [ "$fail" -gt 0 ] && echo "  うまくいかなかった動画は、上のメッセージを確認してください（同じ名前のファイルがある場合も含みます）。"
+    [ "$fail" -gt 0 ] && echo "  うまくいかなかった動画は、上のメッセージを確認してください。"
     wait_key
 }
 
@@ -827,6 +881,12 @@ _has_video() {
         -of csv=p=0 "$1" 2>/dev/null | grep -qx 0
 }
 
+# ジャケット画像（MP3 / M4A / FLAC に埋め込まれた画像）が入っているか
+_has_cover() {
+    ffprobe -v error -select_streams v -show_entries stream_disposition=attached_pic \
+        -of csv=p=0 "$1" 2>/dev/null | grep -qx 1
+}
+
 # 長さ（秒、整数）。分からなければ空
 _duration() {
     local d
@@ -844,11 +904,20 @@ _fmt_time() {
     fi
 }
 
+# 文字列のバイト数を REPLY に入れる（wc を呼ばずに数える。この関数の中だけ、
+# 文字ではなくバイトで数える設定にしている）
+_byte_len() {
+    local LC_ALL=C
+    REPLY=${#1}
+}
+
 # 文字列を指定バイト数以内に切り詰める（日本語の文字の途中では切らない）
 _trim_bytes() {
-    local s="$1" max="$2"
-    while (( $(printf '%s' "$s" | wc -c) > max )); do
+    local s="$1" max="$2" REPLY
+    _byte_len "$s"
+    while (( REPLY > max )); do
         s="${s%?}"
+        _byte_len "$s"
     done
     echo "$s"
 }
@@ -871,7 +940,9 @@ pick_from_folder() {
     local dir="$1" list selected line
     LOCAL_FILES=()
 
-    list=$(find "$dir" -maxdepth 3 -type f -regextype posix-extended \
+    # フォルダの中に移動してから探す。「.」で始まる隠しファイル・隠しフォルダは除くが、
+    # 選んだフォルダ自体の場所に隠しフォルダがあっても（~/.local/… など）除かれないようにするため
+    list=$(cd "$dir" 2>/dev/null && find . -maxdepth 3 -type f -regextype posix-extended \
             -iregex ".*\.(${LOCAL_EXTS})" \
             ! -name '*.norm-tmp.*' ! -name '*.local-tmp.*' ! -path '*/.*' \
             -printf '%T@\t%P\n' 2>/dev/null | sort -rn | cut -f2-)
@@ -939,7 +1010,8 @@ convert_local_file() {
     local in="$1" out="$2" kind="$3" start="$4" len="$5" af="$6"
     local ext="${out##*.}"
     local tmp="${out%.*}.local-tmp.${ext}"
-    local in_args=() map_args=() codec_args=() other_args=() rate
+    local in_args=() map_args=() codec_args=() other_args=() cover_args=() rate_args=() rate
+    local plain_codec_args=() special=0
 
     [ -n "$start" ] && in_args=(-ss "$start")
     [ -n "$len" ] && other_args+=(-t "$len")
@@ -987,15 +1059,44 @@ convert_local_file() {
     esac
 
     [ -n "$af" ] && other_args+=(-af "$af")
+    rate_args=(-ar "$rate")
+    plain_codec_args=("${codec_args[@]}")
+
+    if [ "${map_args[*]}" == "-map 0:a:0" ] && [ "$kind" != "cdwav" ]; then
+        # 音声だけを同じ形式で切り出す（音量は変えない）ときは、作り直さずにそのまま写す。
+        # 速く（60 分の音声で 28 秒 → 2 秒）、音質も落ちない。
+        # FLAC / WAV は作り直しても音質が変わらないので、これまでどおり作り直す
+        # （FLAC をそのまま写すと、ファイルに書かれた長さが元の長さのままになる）
+        if [ "$kind" == "same" ] && [ -z "$af" ] && [ -n "$start$len" ] && [[ ! "${ext,,}" =~ ^(flac|wav)$ ]]; then
+            codec_args=(-c:a copy); rate_args=(); special=1
+        fi
+        # ジャケット画像は、画像を持てる形式（MP3 / M4A / FLAC）へ保存するときに引き継ぐ
+        if [[ "${ext,,}" =~ ^(mp3|m4a|flac)$ ]] && _has_cover "$in" && ! _has_video "$in"; then
+            cover_args=(-map 0:v:0 -c:v copy -disposition:v:0 attached_pic); special=1
+        fi
+    fi
 
     if ffmpeg -nostdin -hide_banner -loglevel error -stats -y \
             "${in_args[@]}" -i "$in" -map_metadata 0 \
-            "${map_args[@]}" "${other_args[@]}" "${codec_args[@]}" -ar "$rate" "$tmp"; then
+            "${map_args[@]}" "${cover_args[@]}" "${other_args[@]}" "${codec_args[@]}" "${rate_args[@]}" "$tmp"; then
         mv -f "$tmp" "$out"
-    else
-        rm -f "$tmp"
-        return 1
+        return 0
     fi
+    rm -f "$tmp"
+    # Ctrl+C で止めたときはやり直さない
+    [ "${USER_INTERRUPTED:-0}" -eq 1 ] && return 1
+    # 上の工夫（そのまま写す・画像の引き継ぎ）がファイルに合わなかったときは、
+    # これまでどおり音声を作り直す方法でやり直す
+    if [ "$special" -eq 1 ]; then
+        if ffmpeg -nostdin -hide_banner -loglevel error -stats -y \
+                "${in_args[@]}" -i "$in" -map_metadata 0 \
+                "${map_args[@]}" "${other_args[@]}" "${plain_codec_args[@]}" -ar "$rate" "$tmp"; then
+            mv -f "$tmp" "$out"
+            return 0
+        fi
+        rm -f "$tmp"
+    fi
+    return 1
 }
 
 # 音楽CDの書き込みソフトを探す。
@@ -1023,8 +1124,14 @@ _cdtext_str() {
 }
 
 # ファイルのタグ（title / artist など）を読む。無ければ空
+# Opus / OGG はタグがファイル全体ではなく音声の側に付いているので、無ければそちらも見る
+# （YouTube から BEST で保存すると Opus になる。以前は CD の曲名・アーティストに使えていなかった）
 _tag() {
-    ffprobe -v error -show_entries "format_tags=$2" -of default=nw=1:nk=1 "$1" 2>/dev/null | head -n 1
+    local v
+    v=$(ffprobe -v error -show_entries "format_tags=$2" -of default=nw=1:nk=1 "$1" 2>/dev/null | head -n 1)
+    [ -z "$v" ] && v=$(ffprobe -v error -select_streams a:0 -show_entries "stream_tags=$2" \
+        -of default=nw=1:nk=1 "$1" 2>/dev/null | head -n 1)
+    printf '%s\n' "$v"
 }
 
 # cdrdao 用の TOC ファイル（曲順・曲名などを書いた設計図）を作る。
@@ -1361,9 +1468,12 @@ run_local_process() {
         fi
     fi
 
-    local i f in_ext base dir out ok=0 skip=0 fail=0
+    local i f in_ext base dir out ok=0 skip=0 fail=0 stopped=0
     local -a done_list
     echo ""
+    # Ctrl+C を押したら、いまのファイルで止めて残りもやめる
+    USER_INTERRUPTED=0
+    trap 'USER_INTERRUPTED=1' INT
     for i in "${!LOCAL_FILES[@]}"; do
         f="${LOCAL_FILES[$i]}"
         in_ext="${f##*.}"
@@ -1394,12 +1504,18 @@ run_local_process() {
         if convert_local_file "$f" "$out" "$kind" "$start" "$len" "$af"; then
             ok=$((ok + 1))
             done_list+=("$out")
+        elif [ "$USER_INTERRUPTED" -eq 1 ]; then
+            stopped=1
+            break
         else
             show_status "$C_ERR" "[ 失敗 ] $(basename "$f")"
             fail=$((fail + 1))
         fi
     done
+    trap - INT
+    USER_INTERRUPTED=0
     echo ""
+    [ "$stopped" -eq 1 ] && show_status "$C_ERR" "中断しました（Ctrl+C）  残りの $((count - i)) 個は変換していません"
 
     if [ "$ok" -gt 0 ]; then
         show_status "$C_OK" "[ 完了 ] ${ok} 個のファイルを保存しました"
@@ -1549,6 +1665,7 @@ fzf のメニューで YouTube 動画を検索・再生・保存するツール�
 
 操作:
   ↑↓ / マウス で選択、Enter で決定、ESC または BACK で戻る
+  保存の途中でやめるときは Ctrl+C（まとめて保存では、残りの動画もやめます）
 
 必要なもの:
   fzf, yt-dlp, ffmpeg（ffprobe）  必須
@@ -1659,6 +1776,9 @@ main() {
             # 「表示用テキスト<TAB>動画ID<TAB>配信の状態」を1行にまとめる
             # （同名タイトルが複数あっても、IDが行ごとに紐付くのでズレない）
             # awk で、配信中・配信予定の動画に印を付け、再生時間が無いときの空の " []" を取る
+            # 配信の状態が空 = 普通の動画（yt-dlp の検索は、配信中・配信予定・配信済みのときだけ
+            #   状態を入れる）。not_live にしておくと、保存のたびに「ライブ配信かどうか確認中」の
+            #   通信をしなくて済む。万一の見落としは、ダウンロード時の --match-filters で止まる
             # --color no_color: 結果を加工するので色付けの制御文字を入れない
             # （以前の --no-colors は非表示の古い名前で、いずれ削除されうるため使わない）
             yt-dlp --color no_color --flat-playlist \
@@ -1668,6 +1788,7 @@ main() {
                     { sub(/ \[\]$/, "", $1) }
                     $3 == "is_live"     { $1 = "[LIVE] " $1 }
                     $3 == "is_upcoming" { $1 = "[配信予定] " $1 }
+                    $3 == ""            { $3 = "not_live" }
                     { print }' > "$TEMP_RESULT"
 
             # 「[ 検索中... ]」の行を消す（消さないと、検索するたびに画面に積み重なる）
