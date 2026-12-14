@@ -53,10 +53,10 @@ FZF_ARGS=(
   "--delimiter=\t" "--with-nth=1"
 )
 FZF_OPTIONAL=("--gutter= ")   # 古い fzf では使わない（yt-fzf.sh 側で有無を確かめている）
-MPV_LONG=(cache demuxer-max-back-bytes demuxer-max-bytes force-window geometry keep-open log-file msg-level title vid)
+MPV_LONG=(cache demuxer-max-back-bytes demuxer-max-bytes force-window geometry keep-open log-file msg-level no-terminal title vid)
 CDRDAO_LONG=(device eject)
 XSEL_LONG=(clipboard input)
-OWN_LONG=(help version)
+OWN_LONG=(help version search save listen)
 
 # --------------------------------------------
 section "本体に出てくるオプションの分類"
