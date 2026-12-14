@@ -314,6 +314,18 @@ yes_ "VIDEO では字幕を聞く"   grep -q "字幕" <<< "$hv"
 no_  "AUDIO では字幕を聞かない" grep -q "字幕" <<< "$ha"
 
 # --------------------------------------------
+section "ファイル名の整理 (FNAME_ARGS)"
+# yt-dlp の Python モジュールがあるときだけ（GitHub Actions では tests/compat.sh で確かめる）
+if python3 -c 'import yt_dlp' 2>/dev/null; then
+  while IFS= read -r line; do
+    case "$line" in OK\ *) ok "${line#OK }" ;; *) ng "${line#NG }" ;; esac
+  done < <(python3 "${ROOT_DIR}/tests/fname_cases.py" "${FNAME_ARGS[@]}" 2>&1)
+else
+  printf '  （yt-dlp の Python モジュールが無いので飛ばします）\n'
+fi
+eq "保存の名前は整理した fname を使う" "$( ( fzf_menu() { echo "$2"; }; ask_download_options audio no; echo "$DL_OUTPUT_TMPL" ) | tail -1 )" "%(fname).${TITLE_MAX_BYTES}B.%(ext)s"
+
+# --------------------------------------------
 section "版の一致"
 eq "yt-fzf.sh の VERSION と PKGBUILD の pkgver が同じ" "$VERSION" "$(sed -n 's/^pkgver=//p' "${ROOT_DIR}/PKGBUILD")"
 

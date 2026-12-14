@@ -8,7 +8,7 @@
 
 # --- 設定 ---
 # バージョン（PKGBUILD の pkgver と同じ値にする）
-VERSION="1.4.0"
+VERSION="1.5.0"
 
 # Android の Termux で動いているか。
 # Termux は起動時に TERMUX_VERSION を入れ、コマンドを $PREFIX（…/com.termux/files/usr）に置く。
@@ -85,6 +85,31 @@ LOUDNORM_FILTER="loudnorm=I=-16:TP=-1.5:LRA=11"
 # 時間範囲・拡張子・作業用の一時名（.part など）が付く分の余裕を残して切り詰める。
 TITLE_MAX_BYTES=200        # 全体ダウンロード
 TITLE_MAX_BYTES_RANGE=180  # 範囲指定（ファイル名に時間範囲が付く分を差し引く）
+
+# 保存するファイルの名前を分かりやすくする（yt-dlp に渡す引数）。
+# 動画のタイトルを fname という別の項目に写し、そこから飾りを取ってファイル名に使う。
+# （タイトル自体は変えないので、ファイルに書き込む曲名などのタグは元のタイトルのまま）
+#   1. 絵文字・記号（🍋 ✨ ★ ♪ など）を取る
+#   2. 【公式】【MV】(Official Music Video) [4K] のような、括弧で囲んだ飾りだけを取る
+#      （【ドラクエ】のような中身のある括弧は残す）
+#   3. うしろの #ハッシュタグ を取る（先頭にあるものは残す。全部取ると名前が空になるため。
+#      「C# 入門」の # は、あとに文字が続かないので取らない）
+#   4. 続いた空白を1つにし、前後に残った空白・区切り（｜ / ・ など）を取る
+#   5. 60 文字より長ければ、60 文字で切って「…」を付ける
+#   6. それでも空になったら（タイトルが【MV】だけ、など）、元のタイトルを使う
+#      （"fname<区切り>title" から、fname が空なら title を取り出す。区切りは文字 0x1f）
+# 【重要】ここを変えたら tests/compat.sh の「ファイル名の整理」の例も見直すこと。
+_FS=$'\x1f'
+FNAME_ARGS=(
+    --parse-metadata 'title:(?P<fname>.+)'
+    --replace-in-metadata fname '[\U0001F000-\U0001FAFF\u2600-\u27BF\u2B00-\u2BFF\uFE0F\u200D\u20E3]' ''
+    --replace-in-metadata fname '(?i)[【\[(（]\s*(?:公式|official(?:\s+(?:music\s+)?(?:video|mv|audio))?|music\s*video|mv|m/v|pv|lyrics?(?:\s+video)?|歌詞付き?|高画質|高音質|[48]k|hd|hq|1080p|字幕付き?|字幕あり|full(?:\s*(?:ver\.?|version))?|フル(?:ver\.?|バージョン)?|shorts?)\s*[】\])）]' ' '
+    --replace-in-metadata fname '(?<=\S)\s*[#＃][^\s#＃]+' ''
+    --replace-in-metadata fname '[\s\u3000]+' ' '
+    --replace-in-metadata fname '^[\s|｜/／:：・,、-]+|[\s|｜/／:：・,、-]+$' ''
+    --replace-in-metadata fname '^(.{60}).+$' '\1…'
+    --parse-metadata "%(fname)s${_FS}%(title)s:^${_FS}?(?P<fname>[^${_FS}]+)"
+)
 
 # 手元のファイル（LOCAL）の一覧に出す、音声・動画ファイルの拡張子
 LOCAL_EXTS="mp3|m4a|aac|opus|ogg|oga|wav|flac|wma|webm|mp4|mkv|mov|m4v|avi"
@@ -688,7 +713,7 @@ ask_download_options() {
     local mode="$1" allow_range="$2"
     DL_SECTION_ARGS=()
     DL_FORMAT_ARGS=()
-    DL_OUTPUT_TMPL="%(title).${TITLE_MAX_BYTES}B.%(ext)s"
+    DL_OUTPUT_TMPL="%(fname).${TITLE_MAX_BYTES}B.%(ext)s"
     DL_DO_NORM=0
     DL_LABEL=""
     DL_SUBS="none"   # 字幕: none / embed（動画に入れる）
@@ -718,7 +743,7 @@ ask_download_options() {
         # 範囲指定時はファイル名に時間範囲を含める。
         # （全体版や他の切り抜きと名前が衝突して「ダウンロード済み」でスキップされるのを防ぐ）
         # ファイル名に使えない ":" は "-" に置換する。
-        DL_OUTPUT_TMPL="%(title).${TITLE_MAX_BYTES_RANGE}B [${START_TIME//:/-}_${END_TIME//:/-}].%(ext)s"
+        DL_OUTPUT_TMPL="%(fname).${TITLE_MAX_BYTES_RANGE}B [${START_TIME//:/-}_${END_TIME//:/-}].%(ext)s"
     fi
 
     # --- 音量正規化 ---
@@ -942,7 +967,8 @@ _do_download() {
     #   【重要】正式名の --match-filters で書くこと。--match-filter は「途中まで打った
     #   名前を補う」仕組みでたまたま通っているだけで、似た名前のオプションが
     #   yt-dlp に増えると、その日からエラーで保存できなくなる。
-    yt-dlp "${YTDLP_EXTRA_ARGS[@]}" -P "$output_dir" "${DL_FORMAT_ARGS[@]}" \
+    # "${FNAME_ARGS[@]}" でファイル名を分かりやすくする（上の FNAME_ARGS の説明を参照）
+    yt-dlp "${YTDLP_EXTRA_ARGS[@]}" -P "$output_dir" "${DL_FORMAT_ARGS[@]}" "${FNAME_ARGS[@]}" \
         --no-playlist --playlist-items 1 \
         --match-filters "live_status!=?is_live & live_status!=?is_upcoming" \
         --embed-metadata --windows-filenames --no-mtime \
@@ -1937,6 +1963,8 @@ fzf のメニューで YouTube 動画を検索・再生・保存するツール�
 保存時の設定:
   時間指定  「開始-終了」で範囲を切り出し（例: 0:00-1:00、1:20:00-1:25:30）
             ファイル名に範囲が付きます（例: タイトル [0-00_1-00].mp3）
+  ファイル名  タイトルから絵文字・【公式】【MV】などの飾り・うしろの #ハッシュタグ を取り、
+            長いものは 60 文字で切ります（例: 【公式】曲名【MV】🍋 #タグ → 曲名.mp3）
   音量正規化  音量をそろえます（形式・サンプルレートは元のまま）
   字幕      VIDEO のとき、日本語・英語の字幕（無ければ自動字幕）を動画に入れられます
             （プレーヤーでオン・オフ。時間指定のときは使えません）

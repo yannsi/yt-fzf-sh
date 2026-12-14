@@ -39,7 +39,8 @@ YTDLP_LONG=(audio-format audio-quality color download-sections embed-metadata fl
   force-keyframes-at-cuts ignore-no-formats-error js-runtimes match-filters merge-output-format
   newline no-mtime no-playlist no-warnings playlist-items postprocessor-args print print-to-file
   progress skip-download socket-timeout windows-filenames
-  write-subs write-auto-subs sub-langs convert-subs ignore-errors)
+  write-subs write-auto-subs sub-langs convert-subs ignore-errors
+  parse-metadata replace-in-metadata)
 YTDLP_SHORT=(q f o S x P)
 # fzf は「オプション 値」の形で、実際に渡している値の例を書く（値が要らないものは名前だけ）
 FZF_ARGS=(
@@ -161,6 +162,16 @@ while IFS= read -r line; do
     *)     [[ -n "$line" ]] && printf '       %s\n' "$line" ;;
   esac
 done <<< "$py_out"
+
+# ファイル名の整理（FNAME_ARGS）を、いまの yt-dlp で例に当てはめる
+# （yt-dlp の正規表現の扱いやメタデータの仕組みが変わると、名前が変わったり保存できなくなったりする）
+mapfile -d '' -t fname_args < <(bash -c 'source "$1" && printf "%s\0" "${FNAME_ARGS[@]}"' _ "$SCRIPT" 2>/dev/null)
+while IFS= read -r line; do
+  case "$line" in
+    OK\ *) ok "ファイル名の整理: ${line#OK }" ;;
+    *)     ng "ファイル名の整理: ${line#NG }" ;;
+  esac
+done < <(python3 "${ROOT_DIR}/tests/fname_cases.py" "${fname_args[@]}" 2>&1)
 
 # YouTube 用の JavaScript 実行環境（Arch では yt-dlp の依存で入るはず）
 if command -v deno &>/dev/null; then
