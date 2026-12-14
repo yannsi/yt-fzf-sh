@@ -38,7 +38,8 @@ done
 YTDLP_LONG=(audio-format audio-quality color download-sections embed-metadata flat-playlist
   force-keyframes-at-cuts ignore-no-formats-error js-runtimes match-filters merge-output-format
   newline no-mtime no-playlist no-warnings playlist-items postprocessor-args print print-to-file
-  progress skip-download socket-timeout windows-filenames)
+  progress skip-download socket-timeout windows-filenames
+  write-subs write-auto-subs sub-langs convert-subs ignore-errors)
 YTDLP_SHORT=(q f o S x P)
 # fzf は「オプション 値」の形で、実際に渡している値の例を書く（値が要らないものは名前だけ）
 FZF_ARGS=(
@@ -129,6 +130,9 @@ cases = {
     '音声保存（M4A）': ['-x', '--audio-format', 'm4a', '-S', 'acodec:m4a'],
     # Termux（Android）: node を使い、映像と音声が1つになった形式の URL を取り出す
     'Termux の動画再生': ['--js-runtimes', 'node', '-f', 'b', '--print', 'urls'],
+    '字幕': ['-q', '--no-warnings', '--ignore-errors', '--skip-download', '--ignore-no-formats-error',
+             '--write-subs', '--write-auto-subs', '--sub-langs', 'ja.*,en.*,-.*-orig', '--convert-subs', 'srt',
+             '-o', '%(title)s.%(ext)s'],
     '検索': ['--color', 'no_color', '--flat-playlist', '--print',
              '[%(uploader,channel|不明)s] %(title)s [%(duration_string|)s]\t%(id)s\t%(live_status|)s'],
 }
@@ -184,7 +188,7 @@ done
 # --------------------------------------------
 section "ffmpeg $(ffmpeg -version 2>/dev/null | head -n1 | awk '{print $3}')"
 encoders=$(ffmpeg -hide_banner -encoders 2>/dev/null)
-for e in libmp3lame aac libopus flac pcm_s16le wmav2 libvpx-vp9 libx264; do
+for e in libmp3lame aac libopus flac pcm_s16le wmav2 libvpx-vp9 libx264 mov_text; do
   if grep -qE "^ [A-Z.]{6} ${e}( |$)" <<< "$encoders"; then ok "エンコーダー $e"; else ng "ffmpeg にエンコーダー $e が無い"; fi
 done
 # フィルタと、指定しているフィルタのオプション

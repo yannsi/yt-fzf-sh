@@ -8,7 +8,7 @@
 
 # --- 設定 ---
 # バージョン（PKGBUILD の pkgver と同じ値にする）
-VERSION="1.3.2"
+VERSION="1.4.0"
 
 # Android の Termux で動いているか。
 # Termux は起動時に TERMUX_VERSION を入れ、コマンドを $PREFIX（…/com.termux/files/usr）に置く。
@@ -691,6 +691,7 @@ ask_download_options() {
     DL_OUTPUT_TMPL="%(title).${TITLE_MAX_BYTES}B.%(ext)s"
     DL_DO_NORM=0
     DL_LABEL=""
+    DL_SUBS="none"   # 字幕: none / embed（動画に入れる）/ srt（字幕ファイルを横に保存）
 
     # --- 時間指定（1本だけ保存するとき） ---
     local RANGE_CHOICE="FULL     全体をダウンロード"
@@ -786,7 +787,124 @@ ask_download_options() {
         fi
         DL_LABEL="[ 音声を抽出中: ${FMT}${NOTE} ]"
     fi
+
+    # --- 字幕 ---
+    # 時間指定のときは聞かない（字幕は動画全体の時間で付くので、切り出した部分とずれるため）
+    if [ "$RANGE_CHOICE" != "RANGE    範囲を指定する" ]; then
+        local -a sub_items=("NONE     字幕なし")
+        if [ "$mode" == "video" ]; then
+            sub_items+=("EMBED    動画に字幕を入れる（プレーヤーでオン・オフできる）")
+        fi
+        sub_items+=("SRT      字幕ファイル（.srt）を横に保存（メモ帳で読める）")
+        local SUB_CHOICE
+        SUB_CHOICE=$(fzf_menu "字幕も保存しますか？（日本語・英語。無ければ自動字幕）" \
+            "${sub_items[@]}" \
+            "BACK     戻る" \
+            "EXIT     終了")
+        [ "$SUB_CHOICE" == "EXIT     終了" ] && do_exit
+        if [ -z "$SUB_CHOICE" ] || [ "$SUB_CHOICE" == "BACK     戻る" ]; then return 1; fi
+        case "${SUB_CHOICE%% *}" in
+            EMBED) DL_SUBS="embed" ;;
+            SRT)   DL_SUBS="srt" ;;
+        esac
+    fi
     return 0
+}
+
+# 字幕の言語。日本語と英語（en-US などの地域付きも）。
+# 「-orig」は YouTube の自動字幕の元の言語を表す別名で、中身が同じものが2つ取れてしまうので除く。
+SUB_LANGS='ja.*,en.*,-.*-orig'
+
+# 字幕ファイル名の言語（ja / en-US など）から、動画に入れるときの言語コード（3文字）と名前を返す
+_sub_lang_meta() {
+    case "$1" in
+        ja*) echo "jpn 日本語" ;;
+        en*) echo "eng English" ;;
+        *)   echo "und $1" ;;
+    esac
+}
+
+# 保存したファイルの字幕を取得する（DL_SUBS が embed / srt のとき）。
+#   $1 = URL / $2 = 保存したファイル
+# 字幕は動画・音声とは別に取る。一緒に取ると、字幕の取得に失敗したとき
+# （YouTube が一時的に断る 429 など）に、動画の保存まで失敗扱いになるため。
+# 字幕ファイルは「保存したファイルの名前.言語.srt」になる。
+# 戻り値: 0 = 取れた（または字幕が無かった）/ 1 = 失敗 / 2 = Ctrl+C で中断
+fetch_subtitles() {
+    local url="$1" saved="$2"
+    local dir base f lang meta n=0
+    local -a subs=()
+    dir=$(dirname "$saved")
+    base=$(basename "$saved"); base="${base%.*}"
+
+    show_status "$C_MAIN" "[ 字幕を取得中 ]"
+    touch "$TEMP_MARKER"
+    # --ignore-errors: 1つの言語で失敗しても、ほかの言語は取る
+    # 出力名の % はテンプレートの記号と区別するため %% にする
+    yt-dlp "${YTDLP_EXTRA_ARGS[@]}" -q --no-warnings --ignore-errors \
+        --no-playlist --playlist-items 1 --skip-download --ignore-no-formats-error \
+        --write-subs --write-auto-subs --sub-langs "$SUB_LANGS" --convert-subs srt \
+        -P "$dir" -o "${base//%/%%}.%(ext)s" "$url" 2> "$TEMP_ERR"
+    if [ "$USER_INTERRUPTED" -eq 1 ]; then
+        echo "  字幕の取得を途中でやめました（保存したファイルはそのまま残っています）"
+        return 2
+    fi
+
+    # 今回できた字幕ファイルを探す（名前に [ ] が入ることがあるので、パターンではなく文字列で比べる）
+    # 日本語を先に並べる（動画に入れたとき、最初の字幕＝日本語になるように）
+    local -a ja_subs=() other_subs=()
+    for f in "$dir"/*.srt; do
+        [ -f "$f" ] && [ "$f" -nt "$TEMP_MARKER" ] || continue
+        [[ "${f##*/}" == "$base".*.srt ]] || continue
+        if [[ "${f##*/}" == "$base".ja*.srt ]]; then ja_subs+=("$f"); else other_subs+=("$f"); fi
+    done
+    subs=("${ja_subs[@]}" "${other_subs[@]}")
+
+    if [ ${#subs[@]} -eq 0 ]; then
+        if grep -q "ERROR" "$TEMP_ERR"; then
+            show_status "$C_ERR" "字幕を取得できませんでした（保存したファイルはそのまま残っています）"
+            grep "ERROR" "$TEMP_ERR" | tail -n 2 | sed 's/^/  /'
+            return 1
+        fi
+        show_status "$C_ERR" "この動画には日本語・英語の字幕がありませんでした"
+        return 0
+    fi
+
+    if [ "$DL_SUBS" == "srt" ]; then
+        show_status "$C_OK" "[ 字幕を保存しました ]"
+        for f in "${subs[@]}"; do echo "  $f"; done
+        return 0
+    fi
+
+    # --- 動画に入れる（MP4 の字幕 mov_text。映像・音声は変換しない） ---
+    local tmp="${saved%.*}.subs-tmp.${saved##*.}"
+    local -a args=(-nostdin -hide_banner -loglevel error -y -i "$saved")
+    for f in "${subs[@]}"; do args+=(-i "$f"); done
+    args+=(-map 0)
+    for f in "${subs[@]}"; do n=$((n + 1)); args+=(-map "$n"); done
+    args+=(-c copy -c:s mov_text)
+    n=0
+    for f in "${subs[@]}"; do
+        lang="${f##*/}"; lang="${lang#"$base".}"; lang="${lang%.srt}"
+        meta=$(_sub_lang_meta "$lang")
+        args+=("-metadata:s:s:$n" "language=${meta%% *}" "-metadata:s:s:$n" "title=${meta#* }")
+        n=$((n + 1))
+    done
+    args+=(-movflags +faststart "$tmp")
+    if ffmpeg "${args[@]}" && mv -f "$tmp" "$saved"; then
+        rm -f "${subs[@]}"
+        show_status "$C_OK" "[ 字幕を動画に入れました: ${#subs[@]} 言語 ]"
+        echo "  動画プレーヤーの字幕の設定で、オン・オフや言語を選べます。"
+        return 0
+    fi
+    rm -f "$tmp"
+    if [ "$USER_INTERRUPTED" -eq 1 ]; then
+        echo "  字幕を入れるのを途中でやめました（動画と字幕ファイルはそのまま残っています）"
+        return 2
+    fi
+    show_status "$C_ERR" "字幕を動画に入れられませんでした（字幕ファイルを横に残しました）"
+    for f in "${subs[@]}"; do echo "  $f"; done
+    return 1
 }
 
 # ask_download_options で決めた設定で1本ダウンロードし、結果を表示する。
@@ -890,6 +1008,15 @@ _do_download() {
             echo "  保存先: $saved"
             [ "$wait" == "yes" ] && wait_key
             return 1
+        fi
+    fi
+
+    # 字幕（動画・音声の保存と音量の正規化が済んでから。正規化で作り直すと字幕が消えるため）
+    if [ "$DL_SUBS" != "none" ]; then
+        fetch_subtitles "$url" "$saved"
+        if [ $? -eq 2 ]; then
+            _dl_interrupted_report "$wait"
+            return 2
         fi
     fi
 
@@ -1822,6 +1949,9 @@ fzf のメニューで YouTube 動画を検索・再生・保存するツール�
   時間指定  「開始-終了」で範囲を切り出し（例: 0:00-1:00、1:20:00-1:25:30）
             ファイル名に範囲が付きます（例: タイトル [0-00_1-00].mp3）
   音量正規化  音量をそろえます（形式・サンプルレートは元のまま）
+  字幕      日本語・英語の字幕（無ければ自動字幕）を一緒に保存（時間指定のときは使えません）
+            EMBED  動画に入れる（プレーヤーでオン・オフ。VIDEO のみ）
+            SRT    字幕ファイル（タイトル.ja.srt など）を横に保存
 
 手元のファイルの加工（LOCAL）:
   選び方    保存先フォルダの一覧から選ぶ（Tab で複数選択）／場所を入力（ドラッグ＆ドロップ可）

@@ -270,6 +270,41 @@ eq   "mpv の出力を記録ファイルに向けない" "$(cat "$TSTUB/inlog")"
 rm -rf "$TSTUB"
 
 # --------------------------------------------
+section "字幕 (fetch_subtitles / _sub_lang_meta)"
+eq "ja は jpn 日本語"       "$(_sub_lang_meta ja)" "jpn 日本語"
+eq "en-US は eng English"   "$(_sub_lang_meta en-US)" "eng English"
+eq "ほかの言語は und"       "$(_sub_lang_meta fr)" "und fr"
+SSTUB="$(mktemp -d)"; SDIR="$(mktemp -d)"
+# 偽の yt-dlp: -P と -o から字幕ファイルの名前を作る（本物と同じく「名前.言語.srt」）
+cat > "$SSTUB/yt-dlp" << 'STUB'
+#!/bin/bash
+while [ $# -gt 0 ]; do case "$1" in -P) d="$2"; shift ;; -o) o="$2"; shift ;; esac; shift; done
+[ -n "${NO_SUBS:-}" ] && exit 0
+b="${o%.%(ext)s}"; b="${b//%%/%}"
+for l in ja en-US; do printf '1\n00:00:00,000 --> 00:00:00,500\nこんにちは\n' > "$d/$b.$l.srt"; done
+STUB
+chmod +x "$SSTUB/yt-dlp"
+saved="$SDIR/曲 [0-00_1-00] 100%.mp4"
+# shellcheck disable=SC2030,SC2031
+out=$( ( DL_SUBS=srt; PATH="$SSTUB:$PATH"; fetch_subtitles "https://youtu.be/x" "$saved" 2>&1 ) )
+yes_ "SRT: 名前に [ ] や % があっても字幕ファイルを見つける" grep -q "曲 \[0-00_1-00\] 100%.ja.srt" <<< "$out"
+yes_ "SRT: 字幕ファイルは横に残す" test -f "$SDIR/曲 [0-00_1-00] 100%.en-US.srt"
+rm -f "$SDIR"/*.srt
+# shellcheck disable=SC2030,SC2031
+out=$( ( DL_SUBS=srt; NO_SUBS=1; export NO_SUBS; PATH="$SSTUB:$PATH"; fetch_subtitles "https://youtu.be/x" "$saved" 2>&1; echo "rc=$?" ) )
+yes_ "字幕が無い動画は、そう知らせて成功扱い" grep -q "字幕がありませんでした" <<< "$out"
+yes_ "字幕が無くても失敗にしない"            grep -q "rc=0" <<< "$out"
+if command -v ffmpeg &>/dev/null && command -v ffprobe &>/dev/null; then
+  ffmpeg -nostdin -hide_banner -loglevel error -f lavfi -i "sine=duration=1" -c:a aac "$saved"
+  # shellcheck disable=SC2030,SC2031
+  ( DL_SUBS=embed; PATH="$SSTUB:$PATH"; fetch_subtitles "https://youtu.be/x" "$saved" > /dev/null 2>&1 )
+  eq  "EMBED: 字幕を2言語入れる（言語の印つき）" \
+      "$(ffprobe -v error -select_streams s -show_entries stream_tags=language -of csv=p=0 "$saved" | tr '\n' ' ')" "jpn eng "
+  no_ "EMBED: 入れたあとの字幕ファイルは消す" test -f "$SDIR/曲 [0-00_1-00] 100%.ja.srt"
+fi
+rm -rf "$SSTUB" "$SDIR"
+
+# --------------------------------------------
 section "版の一致"
 eq "yt-fzf.sh の VERSION と PKGBUILD の pkgver が同じ" "$VERSION" "$(sed -n 's/^pkgver=//p' "${ROOT_DIR}/PKGBUILD")"
 
