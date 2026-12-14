@@ -8,7 +8,7 @@
 
 # --- 設定 ---
 # バージョン（PKGBUILD の pkgver と同じ値にする）
-VERSION="1.6.0"
+VERSION="1.7.0"
 
 # Android の Termux で動いているか。
 # Termux は起動時に TERMUX_VERSION を入れ、コマンドを $PREFIX（…/com.termux/files/usr）に置く。
@@ -1936,6 +1936,13 @@ yt-fzf v${VERSION}
 使い方: ${name} [オプション]
         ${name} URL       その動画の操作メニュー（再生・保存）から始める
 
+画面（メニュー）を使わない使い方（ほかのスクリプトから呼ぶ用）:
+  --search 言葉              検索結果を 1 件 1 行で出す（表示用の文字<TAB>動画ID<TAB>配信の状態）
+  --save audio URL           音声を保存（M4A。YouTube の元データのまま）
+  --save video URL           動画を保存（1080p / MP4）
+  --listen URL               音だけ再生（表示・キー操作なし。mpv が終わるまで待つ）
+  保存先は CONFIG で選んだフォルダです。
+
 fzf のメニューで YouTube 動画を検索・再生・保存するツールです。
 手元の音声・動画ファイルの加工（時間指定・音量・音楽CD）もできます。
 オプションなしで起動するとメニューが開きます。
@@ -2009,6 +2016,90 @@ EOF
 
 # テストから関数だけを読み込めるよう、メイン処理は関数にまとめ、
 # 直接実行されたときだけ呼ぶ（source yt-fzf.sh では何も始まらない）。
+# YouTube を検索して、1 件 1 行で出す（エラーは標準エラーへ）。
+#   行の形: 表示用の文字<TAB>動画ID<TAB>配信の状態
+#   表示用の文字は「[チャンネル] タイトル [時間]」。配信中・配信予定には [LIVE] / [配信予定] を付ける
+# メインメニューの SEARCH と、yt-fzf --search（スマホの画面の道具などから使う）で使う。
+# （同名タイトルが複数あっても、IDが行ごとに紐付くのでズレない）
+# awk で、配信中・配信予定の動画に印を付け、再生時間が無いときの空の " []" を取る
+# 配信の状態が空 = 普通の動画（yt-dlp の検索は、配信中・配信予定・配信済みのときだけ
+#   状態を入れる）。not_live にしておくと、保存のたびに「ライブ配信かどうか確認中」の
+#   通信をしなくて済む。万一の見落としは、ダウンロード時の --match-filters で止まる
+# --color no_color: 結果を加工するので色付けの制御文字を入れない
+# （以前の --no-colors は非表示の古い名前で、いずれ削除されうるため使わない）
+search_youtube() {
+    yt-dlp "${YTDLP_EXTRA_ARGS[@]}" --color no_color --flat-playlist \
+        --print $'[%(uploader,channel|不明)s] %(title)s [%(duration_string|)s]\t%(id)s\t%(live_status|)s' \
+        "ytsearch${SEARCH_COUNT}:$1" \
+        | awk -F'\t' 'BEGIN { OFS = "\t" }
+            { sub(/ \[\]$/, "", $1) }
+            $3 == "is_live"     { $1 = "[LIVE] " $1 }
+            $3 == "is_upcoming" { $1 = "[配信予定] " $1 }
+            $3 == ""            { $3 = "not_live" }
+            { print }'
+}
+
+# --- 画面（fzf）を使わない使い方 ---
+# スマホの画面の道具（termux-asobi の gamen）や、ほかのスクリプトから呼ぶためのもの。
+# メニューで聞く設定は、決まった値を使う。
+#   保存: 音声は M4A（YouTube の元データのまま）、動画は 1080p の MP4。時間指定・音量正規化・字幕なし
+#   保存先: CONFIG で選んだ保存先（いつもの保存先）
+
+# 保存の設定を決まった値にする（ask_download_options の代わり）
+set_default_download_options() {
+    DL_SECTION_ARGS=()
+    DL_OUTPUT_TMPL="%(fname).${TITLE_MAX_BYTES}B.%(ext)s"
+    DL_DO_NORM=0
+    DL_SUBS="none"
+    if [ "$1" == "video" ]; then
+        DL_FORMAT_ARGS=(-S "res:1080,vcodec:h264,acodec:m4a" --merge-output-format mp4)
+        DL_LABEL="[ ダウンロード中 ]"
+    else
+        DL_FORMAT_ARGS=(-x --audio-format m4a --audio-quality 0 -S "acodec:m4a")
+        DL_LABEL="[ 音声を抽出中: m4a ]"
+    fi
+}
+
+# yt-fzf --save audio|video URL
+# 戻り値は do_download と同じ（0 = 保存できた / 1 = 失敗 / 2 = 中断 / 3 = 同じ名前のファイルがあった）
+cli_save() {
+    local mode="$1" url="${2//[[:space:]]/}"
+    if [ "$mode" != "audio" ] && [ "$mode" != "video" ]; then
+        echo "使い方: yt-fzf --save audio URL（音声）/ yt-fzf --save video URL（動画）" >&2
+        return 1
+    fi
+    if [ -z "$url" ]; then
+        echo "保存する動画の URL がありません" >&2
+        return 1
+    fi
+    if is_collection_url "$url"; then
+        echo "プレイリストやチャンネルの URL には対応していません（動画1本の URL にしてください）" >&2
+        return 1
+    fi
+    set_default_download_options "$mode"
+    do_download "$url" "$mode" "$TARGET_DIR" no
+}
+
+# yt-fzf --listen URL
+# 音だけ再生する。画面への表示もキー操作もなし（裏で動かす用）。止めるのは mpv を終わらせる
+# （termux-asobi の rimokon / furu など）。mpv が終わるまで待ち、普通に終わった・止められたら 0 を返す。
+cli_listen() {
+    local url="${1//[[:space:]]/}" rc
+    if [ -z "$url" ]; then
+        echo "再生する動画の URL がありません" >&2
+        return 1
+    fi
+    command -v mpv &>/dev/null || { echo "音声の再生には mpv が必要です" >&2; return 1; }
+    yt-dlp "${YTDLP_EXTRA_ARGS[@]}" -q --no-warnings --no-playlist --playlist-items 1 \
+        --socket-timeout 10 -f "$LISTEN_FORMAT" --merge-output-format mkv -o - "$url" \
+    | mpv --vid=no --no-terminal \
+        --cache=yes --demuxer-max-bytes=500MiB --demuxer-max-back-bytes=150MiB -
+    rc=${PIPESTATUS[1]}
+    # 4 = 止められた（SIGTERM・Q キー）。普通の終わりとして扱う
+    [ "$rc" -eq 4 ] && rc=0
+    return "$rc"
+}
+
 # URL（入力されたもの・起動時に渡されたもの）の操作メニューを開く。
 # 空白を取り、プレイリストやチャンネルの URL なら案内だけ出して戻る。
 open_url_menu() {
@@ -2039,6 +2130,21 @@ main() {
             echo "yt-fzf v${VERSION}"
             echo "本体の場所: $(realpath "$0" 2>/dev/null || echo "$0")"
             exit 0 ;;
+        --search)
+            check_dependency yt-dlp
+            [ -z "${2:-}" ] && { echo "使い方: $(basename "$0") --search 言葉" >&2; exit 1; }
+            search_youtube "$2"
+            exit $? ;;
+        --save)
+            check_dependency yt-dlp
+            check_dependency ffmpeg
+            check_dependency ffprobe
+            cli_save "${2:-}" "${3:-}"
+            exit $? ;;
+        --listen)
+            check_dependency yt-dlp
+            cli_listen "${2:-}"
+            exit $? ;;
         http://*|https://*)
             # URL を渡して起動したら、その動画の操作メニューから始める
             # （Android では、YouTube アプリの「共有」から termux-asobi 経由でここに来る）
@@ -2110,23 +2216,8 @@ main() {
             [ -z "$QUERY" ] && continue
 
             show_status "$C_MAIN" "[ 検索中... ]"
-            # 「表示用テキスト<TAB>動画ID<TAB>配信の状態」を1行にまとめる
-            # （同名タイトルが複数あっても、IDが行ごとに紐付くのでズレない）
-            # awk で、配信中・配信予定の動画に印を付け、再生時間が無いときの空の " []" を取る
-            # 配信の状態が空 = 普通の動画（yt-dlp の検索は、配信中・配信予定・配信済みのときだけ
-            #   状態を入れる）。not_live にしておくと、保存のたびに「ライブ配信かどうか確認中」の
-            #   通信をしなくて済む。万一の見落としは、ダウンロード時の --match-filters で止まる
-            # --color no_color: 結果を加工するので色付けの制御文字を入れない
-            # （以前の --no-colors は非表示の古い名前で、いずれ削除されうるため使わない）
-            yt-dlp "${YTDLP_EXTRA_ARGS[@]}" --color no_color --flat-playlist \
-                --print $'[%(uploader,channel|不明)s] %(title)s [%(duration_string|)s]\t%(id)s\t%(live_status|)s' \
-                "ytsearch${SEARCH_COUNT}:$QUERY" 2> "$TEMP_ERR" \
-                | awk -F'\t' 'BEGIN { OFS = "\t" }
-                    { sub(/ \[\]$/, "", $1) }
-                    $3 == "is_live"     { $1 = "[LIVE] " $1 }
-                    $3 == "is_upcoming" { $1 = "[配信予定] " $1 }
-                    $3 == ""            { $3 = "not_live" }
-                    { print }' > "$TEMP_RESULT"
+            # 「表示用テキスト<TAB>動画ID<TAB>配信の状態」を1行にまとめる（search_youtube の説明を参照）
+            search_youtube "$QUERY" 2> "$TEMP_ERR" > "$TEMP_RESULT"
 
             # 「[ 検索中... ]」の行を消す（消さないと、検索するたびに画面に積み重なる）
             printf '\033[1A\r\033[2K'

@@ -349,6 +349,56 @@ eq "URL でもオプションでもないものは今までどおり断る" "$( 
 yes_ "ヘルプに URL の使い方が載る" grep -q "URL       その動画の操作メニュー" <<< "$(show_help)"
 
 # --------------------------------------------
+section "画面を使わない使い方 (--search / --save / --listen)"
+CSTUB="$(mktemp -d)"
+# 偽物の yt-dlp: 引数を記録し、検索なら決まった 2 行を出す。-o - なら音の代わりの文字を出す
+cat > "$CSTUB/yt-dlp" <<NISE
+#!/usr/bin/env bash
+echo "yt-dlp \$*" >> "$CSTUB/log"
+case "\$*" in
+  *ytsearch*) printf '[ch] 曲 [3:00]\\tid1\\t\\n[ch] 配信 []\\tid2\\tis_live\\n' ;;
+  *"-o -"*) echo SOUND ;;
+esac
+NISE
+# 偽物の mpv: 引数と受け取った中身を記録し、MPV_RC で終わる
+cat > "$CSTUB/mpv" <<NISE
+#!/usr/bin/env bash
+echo "mpv \$* | \$(cat)" >> "$CSTUB/log"
+exit \${MPV_RC:-0}
+NISE
+chmod +x "$CSTUB/yt-dlp" "$CSTUB/mpv"
+# shellcheck disable=SC2030,SC2031
+c_run() { ( PATH="$CSTUB:$PATH"; "$@" ) 2>&1; }
+eq "検索結果は「表示<TAB>ID<TAB>状態」で、配信中には印を付ける" "$(c_run search_youtube "沖縄 民謡")" \
+  "$(printf '[ch] 曲 [3:00]\tid1\tnot_live\n[LIVE] [ch] 配信\tid2\tis_live')"
+yes_ "検索の言葉と件数を yt-dlp に渡す" grep -qF "ytsearch${SEARCH_COUNT}:沖縄 民謡" "$CSTUB/log"
+# 保存: do_download を偽物にして、決まった設定で呼ばれるかを見る
+# shellcheck disable=SC2030,SC2031,SC2329
+c_save() { ( do_download() { echo "DL $1 $2 $3 $4 | ${DL_FORMAT_ARGS[*]} | $DL_DO_NORM $DL_SUBS ${#DL_SECTION_ARGS[@]}"; return 3; }; cli_save "$@"; echo "rc=$?" ) 2>&1; }
+eq "--save audio は M4A（変換なし）でいつもの保存先へ" "$(c_save audio "https://youtu.be/a")" \
+  "$(printf 'DL https://youtu.be/a audio %s no | -x --audio-format m4a --audio-quality 0 -S acodec:m4a | 0 none 0\nrc=3' "$TARGET_DIR")"
+eq "--save video は 1080p の MP4" "$(c_save video "https://youtu.be/a" | head -1)" \
+  "DL https://youtu.be/a video $TARGET_DIR no | -S res:1080,vcodec:h264,acodec:m4a --merge-output-format mp4 | 0 none 0"
+yes_ "--save の種類が違えば使い方を出して 1" grep -q "使い方.*rc=1" <<< "$(c_save mp3 "https://youtu.be/a" | tr '\n' ' ')"
+yes_ "--save にプレイリストの URL は 1" grep -q "対応していません.*rc=1" <<< "$(c_save audio "https://www.youtube.com/playlist?list=PL1" | tr '\n' ' ')"
+yes_ "--save に URL が無ければ 1" grep -q "rc=1" <<< "$(c_save audio "")"
+# 再生: yt-dlp の出力を mpv に流し、表示・キー操作なしで音だけ鳴らす
+: > "$CSTUB/log"
+eq "--listen は mpv が止められた（4）なら 0" "$(MPV_RC=4 c_run cli_listen "https://youtu.be/a"; echo "rc=$?")" "rc=0"
+yes_ "--listen は表示なし・映像なしで、yt-dlp の出力を受け取る" grep -q -- "--vid=no --no-terminal .* - | SOUND" "$CSTUB/log"
+yes_ "--listen は LISTEN の形式で取る" grep -qF -- "-f $LISTEN_FORMAT" "$CSTUB/log"
+eq "--listen は mpv の失敗を返す" "$(MPV_RC=2 c_run cli_listen "https://youtu.be/a" >/dev/null; echo "rc=$?")" "rc=2"
+eq "--listen に URL が無ければ 1" "$(c_run cli_listen "" >/dev/null; echo "rc=$?")" "rc=1"
+# main から呼べる（メニューは開かない）
+# shellcheck disable=SC2030,SC2031,SC2329
+c_main() { ( PATH="$CSTUB:$PATH"; check_dependency() { :; }; fzf_menu() { echo "MENU"; }; main "$@" ); echo "rc=$?"; }
+eq "yt-fzf --search で結果だけ出して終わる" "$(c_main --search "x" | tail -1)" "rc=0"
+eq "yt-fzf --search はメニューを開かない" "$(c_main --search "x" | grep -c MENU)" "0"
+eq "yt-fzf --search に言葉が無ければ 1" "$(c_main --search 2>/dev/null | tail -1)" "rc=1"
+yes_ "ヘルプに --save が載る" grep -q -- "--save audio URL" <<< "$(show_help)"
+rm -rf "$CSTUB"
+
+# --------------------------------------------
 section "版の一致"
 eq "yt-fzf.sh の VERSION と PKGBUILD の pkgver が同じ" "$VERSION" "$(sed -n 's/^pkgver=//p' "${ROOT_DIR}/PKGBUILD")"
 
