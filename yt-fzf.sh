@@ -8,7 +8,7 @@
 
 # --- 設定 ---
 # バージョン（PKGBUILD の pkgver と同じ値にする）
-VERSION="1.3.0"
+VERSION="1.3.1"
 
 # Android の Termux で動いているか。
 # Termux は起動時に TERMUX_VERSION を入れ、コマンドを $PREFIX（…/com.termux/files/usr）に置く。
@@ -545,7 +545,8 @@ play_stream() {
 # 【Termux】ストリーミング再生
 #   audio: Termux の中の mpv で音だけ再生する（画面を消しても Termux が動いていれば鳴る）
 #   video: 動画の URL を取り出し、スマホの動画プレーヤー（mpv-android・VLC など）に渡す。
-#          プレーヤーには映像と音声が1つになった形式しか渡せないので、画質は低め（360p 程度）になる。
+#          プレーヤーには映像と音声が1つになった形式しか渡せない。YouTube はその形式を
+#          ほとんど出さないので、無ければ動画のページを開く（YouTube アプリなどで開く）。
 # 音声は、yt-dlp の出力を mpv に fd://3 で渡す。標準入力は画面（キーボード）のままにしておくので、
 # Q キーで止められる（標準入力で流し込むと、mpv がキーを受け取れなくなるため）。
 _play_stream_termux() {
@@ -578,9 +579,18 @@ _play_stream_termux() {
         --socket-timeout 10 -f "$TERMUX_VIDEO_FORMAT" --print urls "$url" 2>> "$TEMP_PLAYLOG" | head -n 1)
     printf '\033[1A\r\033[2K'
     if [ -z "$direct" ]; then
-        show_status "$C_ERR" "再生できませんでした"
-        grep -iE "error|failed|unable" "$TEMP_PLAYLOG" | tail -n 3 | sed 's/^/  /'
-        echo "URL を確認してください。$(ytdlp_update_cmd) で yt-dlp を更新すると直ることがあります。$(js_runtime_hint)"
+        # 【経緯】YouTube は映像と音声が1つになった形式（以前の 360p の 18 番など）を
+        # ほとんど出さなくなった（2026年12月、実機で確認）。映像と音声が別々だと
+        # 動画プレーヤーのアプリには渡せないので、動画のページを開く（YouTube アプリなどで開く）。
+        if am start -a android.intent.action.VIEW -d "$url" >> "$TEMP_PLAYLOG" 2>&1; then
+            show_status "$C_OK" "YouTube アプリ（またはブラウザ）で開きました"
+            echo "  この動画には、動画プレーヤーのアプリに渡せる形式がありませんでした。"
+            echo "  広告なしで見たいときは、VIDEO で保存してから見てください。"
+        else
+            show_status "$C_ERR" "再生できませんでした"
+            grep -iE "error|failed|unable" "$TEMP_PLAYLOG" | tail -n 3 | sed 's/^/  /'
+            echo "URL を確認してください。$(ytdlp_update_cmd) で yt-dlp を更新すると直ることがあります。$(js_runtime_hint)"
+        fi
         wait_key
         return
     fi
@@ -1826,7 +1836,7 @@ fzf のメニューで YouTube 動画を検索・再生・保存するツール�
 
 Android（Termux）で使うとき:
   README の「Android（Termux）で使う」を参照してください。
-  STREAM は動画プレーヤーのアプリで開き（画質は低め）、LISTEN と PLAY は音だけ再生します。
+  STREAM は YouTube アプリなどで開き、LISTEN と PLAY は音だけ再生します。
 
 うまく動かないときは、まず yt-dlp を更新してください: $(ytdlp_update_cmd)
 EOF

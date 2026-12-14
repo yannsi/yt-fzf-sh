@@ -245,6 +245,12 @@ chmod +x "$TSTUB/yt-dlp" "$TSTUB/am"
 # shellcheck disable=SC2030,SC2031
 ( TERMUX_VERSION=1; wait_key() { :; }; PATH="$TSTUB:$PATH"; play_stream "https://youtu.be/x" video t > /dev/null 2>&1 )
 eq   "動画は動画プレーヤーのアプリに渡す" "$(cat "$TSTUB/am.log" 2>/dev/null)" "start -a android.intent.action.VIEW -t video/* -d https://direct.example/v"
+# 映像と音声が1つになった形式が無ければ（yt-dlp が何も返さなければ）、動画のページを開く
+printf '#!/bin/sh\necho "ERROR: Requested format is not available" >&2\nexit 1\n' > "$TSTUB/yt-dlp"
+rm -f "$TSTUB/am.log"
+# shellcheck disable=SC2030,SC2031
+( TERMUX_VERSION=1; wait_key() { :; }; PATH="$TSTUB:$PATH"; play_stream "https://youtu.be/x" video t > /dev/null 2>&1 )
+eq   "渡せる形式が無ければ動画のページを開く" "$(cat "$TSTUB/am.log" 2>/dev/null)" "start -a android.intent.action.VIEW -d https://youtu.be/x"
 # 音声は mpv で映像なし再生。yt-dlp の出力は fd 3 で受け取り、標準入力（キーボード）は空けておく
 printf '#!/bin/sh\necho DATA\n' > "$TSTUB/yt-dlp"
 printf '#!/bin/bash\necho "$*" > "%s/mpv.log"; cat <&3 >> "%s/mpv.log"\n' "$TSTUB" "$TSTUB" > "$TSTUB/mpv"
