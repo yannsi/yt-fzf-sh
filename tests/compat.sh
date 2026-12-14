@@ -51,7 +51,7 @@ FZF_ARGS=(
   "--delimiter=\t" "--with-nth=1"
 )
 FZF_OPTIONAL=("--gutter= ")   # 古い fzf では使わない（yt-fzf.sh 側で有無を確かめている）
-MPV_LONG=(cache demuxer-max-back-bytes demuxer-max-bytes force-window geometry keep-open title)
+MPV_LONG=(cache demuxer-max-back-bytes demuxer-max-bytes force-window geometry keep-open title vid)
 CDRDAO_LONG=(device eject)
 XSEL_LONG=(clipboard input)
 OWN_LONG=(help version)
@@ -127,6 +127,8 @@ cases = {
     '音声保存': ['-x', '--audio-format', 'mp3', '--audio-quality', '0',
                  '--postprocessor-args', f'ExtractAudio:-af {loudnorm} -ar 48000'],
     '音声保存（M4A）': ['-x', '--audio-format', 'm4a', '-S', 'acodec:m4a'],
+    # Termux（Android）: node を使い、映像と音声が1つになった形式の URL を取り出す
+    'Termux の動画再生': ['--js-runtimes', 'node', '-f', 'b', '--print', 'urls'],
     '検索': ['--color', 'no_color', '--flat-playlist', '--print',
              '[%(uploader,channel|不明)s] %(title)s [%(duration_string|)s]\t%(id)s\t%(live_status|)s'],
 }

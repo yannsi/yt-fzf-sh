@@ -2,6 +2,7 @@
 #
 # yt-fzf を自分のホームフォルダ（~/.local/bin）にインストール / アンインストールする。
 # sudo は不要です。
+# Android の Termux では、Termux のコマンド置き場（$PREFIX/bin）に入れます。
 #
 #   bash install.sh             インストール（アップデートも同じ）
 #   bash install.sh uninstall   アンインストール
@@ -13,6 +14,15 @@ set -u
 
 APP_NAME="yt-fzf"
 BIN_DIR="${HOME}/.local/bin"
+
+# Android の Termux かどうか（yt-fzf.sh の is_termux と同じ判定）
+is_termux() {
+    [ -n "${TERMUX_VERSION:-}" ] || [[ "${PREFIX:-}" == */com.termux/* ]]
+}
+# Termux では ~/.local/bin が PATH に入っていないので、Termux のコマンド置き場に入れる
+if is_termux; then
+    BIN_DIR="${PREFIX}/bin"
+fi
 DEST="${BIN_DIR}/${APP_NAME}"
 CONFIG_DIR="${HOME}/.yt-downloader"
 
@@ -24,8 +34,46 @@ ok()   { echo -e "\033[38;5;46m$*\033[0m"; }
 warn() { echo -e "\033[38;5;214m$*\033[0m"; }
 err()  { echo -e "\033[38;5;196m$*\033[0m" >&2; }
 
+# 【Termux】足りないツールを調べて、入れ方を案内する（インストール自体は止めない）
+# deno は Android 用が無いので、代わりに node（nodejs）を使う。
+# yt-dlp は pkg より pip のほうが新しい版が早く届くので、pip で入れる。
+# （YouTube に要る yt-dlp-ejs も一緒に入れる。[default] は Android では入れるのに失敗しやすい）
+check_dependencies_termux() {
+    local pkgs=() cmd need_ytdlp=0 need_storage=0
+    for cmd in fzf ffmpeg mpv node python; do
+        command -v "$cmd" &>/dev/null && continue
+        case "$cmd" in
+            node)   pkgs+=("nodejs") ;;
+            *)      pkgs+=("$cmd") ;;
+        esac
+    done
+    command -v yt-dlp &>/dev/null || need_ytdlp=1
+    [ -d "${HOME}/storage/downloads" ] || need_storage=1
+
+    if [ ${#pkgs[@]} -eq 0 ] && [ "$need_ytdlp" -eq 0 ] && [ "$need_storage" -eq 0 ]; then
+        ok "必要なツールはすべてそろっています。"
+        return
+    fi
+    echo ""
+    warn "足りないものがあります。次のコマンドを順に実行してください:"
+    [ ${#pkgs[@]} -gt 0 ] && echo "  pkg install ${pkgs[*]}"
+    [ "$need_ytdlp" -eq 1 ] && echo "  pip install yt-dlp yt-dlp-ejs"
+    if [ "$need_storage" -eq 1 ]; then
+        echo "  termux-setup-storage"
+        echo "  （スマホの「Download」フォルダに保存できるようにします。「許可」を押してください）"
+    fi
+    if ! command -v termux-clipboard-set &>/dev/null; then
+        echo ""
+        echo "URL の自動コピーを使う場合は、Termux:API アプリを入れて pkg install termux-api を実行してください（任意）。"
+    fi
+}
+
 # 足りないツールを調べて、入れ方を案内する（インストール自体は止めない）
 check_dependencies() {
+    if is_termux; then
+        check_dependencies_termux
+        return
+    fi
     local missing_required=() missing_optional=()
     local cmd
 
@@ -82,6 +130,8 @@ check_dependencies() {
 # 音楽CDへの書き込み用のツールを確認する。
 # 使う人だけが入れればよいので、無くても案内だけにする
 check_cd_tools() {
+    # スマホには CD ドライブが無いので案内しない
+    is_termux && return
     command -v cdrdao &>/dev/null && return
     echo ""
     if command -v cdrecord &>/dev/null || command -v wodim &>/dev/null; then
@@ -122,6 +172,12 @@ do_install() {
     if ! install -m 755 "$SRC" "$DEST"; then
         err "${DEST} へのコピーに失敗しました。"
         exit 1
+    fi
+
+    # 【Termux】Termux には /bin/bash が無いので、1行目を Termux の bash の場所に書き換える
+    # （コピーしたものだけを書き換える。git clone したフォルダの yt-fzf.sh はそのまま）
+    if is_termux && command -v termux-fix-shebang &>/dev/null; then
+        termux-fix-shebang "$DEST"
     fi
 
     ok "${action}しました: ${DEST}"

@@ -8,11 +8,24 @@
 
 # --- 設定 ---
 # バージョン（PKGBUILD の pkgver と同じ値にする）
-VERSION="1.2.3"
+VERSION="1.3.0"
+
+# Android の Termux で動いているか。
+# Termux は起動時に TERMUX_VERSION を入れ、コマンドを $PREFIX（…/com.termux/files/usr）に置く。
+# 【重要】Termux 向けの動きは、すべてこの判定の中だけで変える。
+#   Linux（Arch など）での動きは、Termux 対応の前と同じであること。
+is_termux() {
+    [ -n "${TERMUX_VERSION:-}" ] || [[ "${PREFIX:-}" == */com.termux/* ]]
+}
 
 CONFIG_DIR="${HOME}/.yt-downloader"
 LAST_DIR_FILE="${CONFIG_DIR}/.last_dir"
 DEFAULT_DIR="${HOME}/Downloads"
+# Termux では、スマホの「Download」フォルダを最初の保存先にする。
+# （termux-setup-storage を一度実行すると ~/storage/downloads から見えるようになる）
+if is_termux; then
+    DEFAULT_DIR="${HOME}/storage/downloads"
+fi
 
 mkdir -p "$CONFIG_DIR"
 
@@ -81,6 +94,9 @@ LOCAL_EXTS="mp3|m4a|aac|opus|ogg|oga|wav|flac|wma|webm|mp4|mkv|mov|m4v|avi"
 STREAM_FORMAT='bv*[height<=1080]+ba/b'
 # 音声のみ再生（LISTEN）で取得する形式
 LISTEN_FORMAT='ba/b'
+# 【Termux】動画を再生するとき、スマホの動画プレーヤーに渡す形式。
+# 映像と音声が1つになった形式でないと渡せない（YouTube では 360p 程度になる）
+TERMUX_VIDEO_FORMAT='b'
 # 検索結果の件数
 SEARCH_COUNT=15
 # 音楽CDに入る時間の上限（秒）。一般的な 80 分の CD-R は 4800 秒（74 分の CD-R は 4440 秒）
@@ -129,7 +145,7 @@ load_config() {
             value="${value%"${value##*[![:space:]]}"}"   # 末尾の空白を除く
         fi
         case "$key" in
-            STREAM_FORMAT|LISTEN_FORMAT)
+            STREAM_FORMAT|LISTEN_FORMAT|TERMUX_VIDEO_FORMAT)
                 [ -n "$value" ] && printf -v "$key" '%s' "$value" ;;
             SEARCH_COUNT)
                 [[ "$value" =~ ^[0-9]+$ ]] && (( value >= 1 && value <= 50 )) && SEARCH_COUNT="$value" ;;
@@ -161,23 +177,62 @@ check_dependency() {
 # 他のディストリビューションで入っていない場合に気付けるよう、起動時に一度だけ知らせる。
 # （再生時は --no-warnings を付けているので、yt-dlp 自身の警告は画面に出ない）
 JS_RUNTIME_NOTICE_FILE="${CONFIG_DIR}/.js_runtime_notice_shown"
+
+# yt-dlp を呼ぶときに毎回付け足す引数（Linux では空のまま）。
+# 【Termux】deno は Android 用が無く入れにくいので、代わりに node（pkg install nodejs）を使う。
+#   yt-dlp は既定では deno しか使わないため、deno が無く node があれば --js-runtimes node を付ける。
+YTDLP_EXTRA_ARGS=()
+setup_ytdlp_extra_args() {
+    YTDLP_EXTRA_ARGS=()
+    if is_termux && ! command -v deno &>/dev/null && command -v node &>/dev/null; then
+        YTDLP_EXTRA_ARGS=(--js-runtimes node)
+    fi
+}
+setup_ytdlp_extra_args
+
 has_js_runtime() {
-    command -v deno &>/dev/null
+    command -v deno &>/dev/null && return 0
+    # Termux では node でもよい（上の setup_ytdlp_extra_args で yt-dlp に渡している）
+    is_termux && command -v node &>/dev/null
 }
 notice_js_runtime() {
     has_js_runtime && { rm -f "$JS_RUNTIME_NOTICE_FILE"; return 0; }
     [ -f "$JS_RUNTIME_NOTICE_FILE" ] && return 0
-    echo -e "\033[38;5;214m[ 注意 ] YouTube 用の JavaScript 実行環境（deno）が見つかりません。\033[0m"
-    echo "  このままでも動きますが、選べる画質が少なくなったり、再生・保存に失敗したりします。"
-    echo "  deno をインストールしてください（Arch: sudo pacman -S deno）。"
-    echo "  node などを使う場合は、yt-dlp の設定ファイルに --js-runtimes を書いてください。"
+    if is_termux; then
+        echo -e "\033[38;5;214m[ 注意 ] YouTube 用の JavaScript 実行環境（node）が見つかりません。\033[0m"
+        echo "  このままでも動きますが、選べる画質が少なくなったり、再生・保存に失敗したりします。"
+        echo "  次のコマンドで入れてください: pkg install nodejs"
+    else
+        echo -e "\033[38;5;214m[ 注意 ] YouTube 用の JavaScript 実行環境（deno）が見つかりません。\033[0m"
+        echo "  このままでも動きますが、選べる画質が少なくなったり、再生・保存に失敗したりします。"
+        echo "  deno をインストールしてください（Arch: sudo pacman -S deno）。"
+        echo "  node などを使う場合は、yt-dlp の設定ファイルに --js-runtimes を書いてください。"
+    fi
     echo "  （この案内は一度だけ表示します。キーを押すと続けます）"
     : > "$JS_RUNTIME_NOTICE_FILE" 2>/dev/null
     read -rsn 1
 }
-# 失敗したときの案内に付け足す一言（deno が無いときだけ）
+# 失敗したときの案内に付け足す一言（JavaScript 実行環境が無いときだけ）
 js_runtime_hint() {
-    has_js_runtime || echo "（deno が入っていないことも原因として考えられます: README の「必要なもの」を参照）"
+    has_js_runtime && return 0
+    if is_termux; then
+        echo "（node が入っていないことも原因として考えられます: pkg install nodejs）"
+    else
+        echo "（deno が入っていないことも原因として考えられます: README の「必要なもの」を参照）"
+    fi
+}
+
+# 【Termux】スマホの保存場所（~/storage）が使えるようになっているか確かめ、
+# まだなら termux-setup-storage の案内を出す（使えるようになるまで毎回出す）。
+notice_termux_storage() {
+    is_termux || return 0
+    [ -d "${HOME}/storage/downloads" ] && return 0
+    echo -e "\033[38;5;214m[ 注意 ] スマホの「Download」フォルダにまだ保存できません。\033[0m"
+    echo "  一度だけ、次のコマンドを実行して「許可」を押してください:"
+    echo "    termux-setup-storage"
+    echo "  それまでは Termux の中（${TARGET_DIR}）に保存します。"
+    echo "  （キーを押すと続けます）"
+    read -rsn 1
 }
 
 # 一時ファイルを作成
@@ -247,6 +302,10 @@ copy_to_clipboard() {
     fi
     if command -v pbcopy &>/dev/null; then
         printf '%s' "$text" | pbcopy && return 0
+    fi
+    # Termux（Android）: Termux:API アプリと pkg install termux-api が必要
+    if is_termux && command -v termux-clipboard-set &>/dev/null; then
+        printf '%s' "$text" | termux-clipboard-set 2>/dev/null && return 0
     fi
     return 1
 }
@@ -399,6 +458,10 @@ ytdlp_update_cmd() {
     [ -f "$real" ] && IFS= read -r first < "$real" 2>/dev/null
     if [[ "$real" == */pipx/* ]]; then
         echo "pipx upgrade yt-dlp"
+    elif [[ "$first" == "#!"*python* ]] && is_termux; then
+        # 【Termux】[default] には Android 用の出来合いが無い部品（brotli など）が含まれ、
+        # 入れるのに失敗しやすい。YouTube に要る yt-dlp-ejs だけを一緒に更新する
+        echo "pip install -U yt-dlp yt-dlp-ejs"
     elif [[ "$first" == "#!"*python* ]]; then
         echo "python3 -m pip install -U \"yt-dlp[default]\""
     else
@@ -421,7 +484,11 @@ _report_play_result() {
 # mpv が無ければ案内して 1 を返す
 _need_mpv() {
     command -v mpv &>/dev/null && return 0
-    show_status "$C_ERR" "再生には mpv が必要です。パッケージマネージャでインストールしてください。"
+    if is_termux; then
+        show_status "$C_ERR" "音声の再生には mpv が必要です。次のコマンドで入れてください: pkg install mpv"
+    else
+        show_status "$C_ERR" "再生には mpv が必要です。パッケージマネージャでインストールしてください。"
+    fi
     wait_key
     return 1
 }
@@ -434,6 +501,12 @@ play_stream() {
     local format="$STREAM_FORMAT"
     [ "$mode" == "audio" ] && format="$LISTEN_FORMAT"
 
+    # Termux（Android）は画面（ウィンドウ）が無いので、別のやり方で再生する
+    if is_termux; then
+        _play_stream_termux "$url" "$mode"
+        return
+    fi
+
     _need_mpv || return
 
     show_status "$C_MAIN" "再生中... （Q キーで終了）"
@@ -443,7 +516,7 @@ play_stream() {
     #   取得時の IP との一致を満たせず、403 Forbidden で再生できないことがあるため）
     # mkv で結合して流す（mp4 は途中から読めないのでパイプでは再生できない）
     : > "$TEMP_PLAYLOG"
-    yt-dlp -q --no-warnings --no-playlist --playlist-items 1 --socket-timeout 10 \
+    yt-dlp "${YTDLP_EXTRA_ARGS[@]}" -q --no-warnings --no-playlist --playlist-items 1 --socket-timeout 10 \
         -f "$format" --merge-output-format mkv \
         -o - "$url" 2>> "$TEMP_PLAYLOG" \
     | mpv \
@@ -469,9 +542,72 @@ play_stream() {
     _report_play_result "$rc" "$hint"
 }
 
+# 【Termux】ストリーミング再生
+#   audio: Termux の中の mpv で音だけ再生する（画面を消しても Termux が動いていれば鳴る）
+#   video: 動画の URL を取り出し、スマホの動画プレーヤー（mpv-android・VLC など）に渡す。
+#          プレーヤーには映像と音声が1つになった形式しか渡せないので、画質は低め（360p 程度）になる。
+# 音声は、yt-dlp の出力を mpv に fd://3 で渡す。標準入力は画面（キーボード）のままにしておくので、
+# Q キーで止められる（標準入力で流し込むと、mpv がキーを受け取れなくなるため）。
+_play_stream_termux() {
+    local url="$1" mode="$2"
+
+    if [ "$mode" == "audio" ]; then
+        _need_mpv || return
+        show_status "$C_MAIN" "再生中... （Q キーで終了）"
+        : > "$TEMP_PLAYLOG"
+        mpv --vid=no \
+            --cache=yes --demuxer-max-bytes=500MiB --demuxer-max-back-bytes=150MiB \
+            fd://3 >> "$TEMP_PLAYLOG" 2>&1 \
+            3< <(yt-dlp "${YTDLP_EXTRA_ARGS[@]}" -q --no-warnings --no-playlist --playlist-items 1 \
+                    --socket-timeout 10 -f "$LISTEN_FORMAT" --merge-output-format mkv \
+                    -o - "$url" 2>> "$TEMP_PLAYLOG")
+        local rc=$?
+        printf '\033[1A\r\033[2K'
+        local hint=""
+        if [ "$rc" -ne 0 ] && [ "$rc" -ne 4 ]; then
+            hint="URL を確認してください。$(ytdlp_update_cmd) で yt-dlp を更新すると直ることがあります。$(js_runtime_hint)"
+        fi
+        _report_play_result "$rc" "$hint"
+        return
+    fi
+
+    show_status "$C_MAIN" "[ 動画の再生の準備中... ]"
+    : > "$TEMP_PLAYLOG"
+    local direct
+    direct=$(yt-dlp "${YTDLP_EXTRA_ARGS[@]}" -q --no-warnings --no-playlist --playlist-items 1 \
+        --socket-timeout 10 -f "$TERMUX_VIDEO_FORMAT" --print urls "$url" 2>> "$TEMP_PLAYLOG" | head -n 1)
+    printf '\033[1A\r\033[2K'
+    if [ -z "$direct" ]; then
+        show_status "$C_ERR" "再生できませんでした"
+        grep -iE "error|failed|unable" "$TEMP_PLAYLOG" | tail -n 3 | sed 's/^/  /'
+        echo "URL を確認してください。$(ytdlp_update_cmd) で yt-dlp を更新すると直ることがあります。$(js_runtime_hint)"
+        wait_key
+        return
+    fi
+    # Android の「開く」の仕組み（am start）で、動画プレーヤーのアプリに渡す
+    if am start -a android.intent.action.VIEW -t 'video/*' -d "$direct" >> "$TEMP_PLAYLOG" 2>&1; then
+        show_status "$C_OK" "動画プレーヤーのアプリで開きました"
+        echo "  開かないときは、mpv-android や VLC などの動画プレーヤーを入れてください。"
+        echo "  高い画質で見たいときは、VIDEO で保存してから見てください。"
+    else
+        show_status "$C_ERR" "動画プレーヤーを開けませんでした"
+        tail -n 3 "$TEMP_PLAYLOG" | sed 's/^/  /'
+    fi
+    wait_key
+}
+
 # 手元のファイルを mpv で再生する（複数なら続けて再生）
 play_local() {
     _need_mpv || return
+    # 【Termux】画面（ウィンドウ）が無いので、音だけ再生する（加工した音の確認用）
+    if is_termux; then
+        show_status "$C_MAIN" "音声を再生中... （Q キーで終了、> / < で次 / 前のファイル）"
+        mpv --vid=no --keep-open=no "$@" > "$TEMP_PLAYLOG" 2>&1
+        local rc=$?
+        printf '\033[1A\r\033[2K'
+        _report_play_result "$rc" ""
+        return
+    fi
     show_status "$C_MAIN" "再生中... （Q キーで終了、> / < で次 / 前のファイル）"
     mpv --geometry=50% --force-window --keep-open=no "$@" > "$TEMP_PLAYLOG" 2>&1
     local rc=$?
@@ -496,7 +632,7 @@ check_not_live() {
     # （--ignore-no-formats-error: 配信開始前の動画でもエラーで止まらず状態を返させる）
     if [ "$status" != "is_live" ] && [ "$status" != "is_upcoming" ]; then
         show_status "$C_MAIN" "[ ライブ配信かどうか確認中... ]"
-        status=$(yt-dlp --no-playlist --playlist-items 1 --skip-download --ignore-no-formats-error \
+        status=$(yt-dlp "${YTDLP_EXTRA_ARGS[@]}" --no-playlist --playlist-items 1 --skip-download --ignore-no-formats-error \
             --no-warnings --print "%(live_status|)s" "$url" 2>/dev/null | tail -n 1)
         printf '\033[1A\r\033[2K'   # 「確認中」の行を消す
     fi
@@ -673,7 +809,7 @@ _do_download() {
     #   【重要】正式名の --match-filters で書くこと。--match-filter は「途中まで打った
     #   名前を補う」仕組みでたまたま通っているだけで、似た名前のオプションが
     #   yt-dlp に増えると、その日からエラーで保存できなくなる。
-    yt-dlp -P "$output_dir" "${DL_FORMAT_ARGS[@]}" \
+    yt-dlp "${YTDLP_EXTRA_ARGS[@]}" -P "$output_dir" "${DL_FORMAT_ARGS[@]}" \
         --no-playlist --playlist-items 1 \
         --match-filters "live_status!=?is_live & live_status!=?is_upcoming" \
         --embed-metadata --windows-filenames --no-mtime \
@@ -839,7 +975,11 @@ show_action_menu() {
                     show_status "$C_OK" "クリップボードにコピーしました"
                 else
                     show_status "$C_ERR" "クリップボードツールが見つかりません（上の URL を手動でコピーしてください）"
-                    echo "  ヒント: xclip / xsel / wl-clipboard のいずれかを入れると自動コピーできます"
+                    if is_termux; then
+                        echo "  ヒント: Termux:API アプリを入れ、pkg install termux-api を実行すると自動コピーできます"
+                    else
+                        echo "  ヒント: xclip / xsel / wl-clipboard のいずれかを入れると自動コピーできます"
+                    fi
                 fi
                 wait_key
                 ;;
@@ -1436,14 +1576,18 @@ run_local_process() {
     esac
 
     # --- 保存の形式 ---
+    # 【Termux】スマホには CD ドライブが無いので、CD への書き込みは出さない
+    local -a formats=(
+        "SAME     元の形式のまま"
+        "MP3      どの機器でも再生できる"
+        "M4A      AAC（スマホ向け）"
+        "WAV      編集ソフト用（劣化なし・サイズ大）"
+        "FLAC     編集ソフト用（劣化なし・WAV より小さい）"
+        "CDWAV    音楽CD用の WAV（別のソフトで CD に焼く用）"
+    )
+    is_termux || formats+=("CDBURN   音楽CDに書き込む")
     choice=$(fzf_menu "保存の形式を選択  |  $label" \
-        "SAME     元の形式のまま" \
-        "MP3      どの機器でも再生できる" \
-        "M4A      AAC（スマホ向け）" \
-        "WAV      編集ソフト用（劣化なし・サイズ大）" \
-        "FLAC     編集ソフト用（劣化なし・WAV より小さい）" \
-        "CDWAV    音楽CD用の WAV（別のソフトで CD に焼く用）" \
-        "CDBURN   音楽CDに書き込む" \
+        "${formats[@]}" \
         "BACK     戻る" \
         "EXIT     終了")
     [ "$choice" == "EXIT     終了" ] && do_exit
@@ -1680,6 +1824,10 @@ fzf のメニューで YouTube 動画を検索・再生・保存するツール�
 設定ファイル: ${CONFIG_FILE}
   ストリーミング再生の画質・検索結果の件数などを変えられます（中に説明があります）
 
+Android（Termux）で使うとき:
+  README の「Android（Termux）で使う」を参照してください。
+  STREAM は動画プレーヤーのアプリで開き（画質は低め）、LISTEN と PLAY は音だけ再生します。
+
 うまく動かないときは、まず yt-dlp を更新してください: $(ytdlp_update_cmd)
 EOF
 }
@@ -1713,6 +1861,7 @@ main() {
     check_dependency ffmpeg
     check_dependency ffprobe
     notice_js_runtime
+    notice_termux_storage
 
     while true; do
         MODE=$(fzf_menu "保存先: $(basename "$TARGET_DIR")" \
@@ -1781,7 +1930,7 @@ main() {
             #   通信をしなくて済む。万一の見落としは、ダウンロード時の --match-filters で止まる
             # --color no_color: 結果を加工するので色付けの制御文字を入れない
             # （以前の --no-colors は非表示の古い名前で、いずれ削除されうるため使わない）
-            yt-dlp --color no_color --flat-playlist \
+            yt-dlp "${YTDLP_EXTRA_ARGS[@]}" --color no_color --flat-playlist \
                 --print $'[%(uploader,channel|不明)s] %(title)s [%(duration_string|)s]\t%(id)s\t%(live_status|)s' \
                 "ytsearch${SEARCH_COUNT}:$QUERY" 2> "$TEMP_ERR" \
                 | awk -F'\t' 'BEGIN { OFS = "\t" }

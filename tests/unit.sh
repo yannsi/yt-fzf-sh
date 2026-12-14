@@ -198,6 +198,64 @@ eq "案内は一度だけ"                   "$out" ""
 no_ "deno が入ったら記録を消す（また無くなったら案内する）" test -f "$JS_RUNTIME_NOTICE_FILE"
 
 # --------------------------------------------
+section "Android（Termux）対応 — Linux では今までどおり"
+# テストは Linux で動かすので、ここまでのテストはすべて「Termux ではない」状態で行っている
+# shellcheck disable=SC2016  # $1 などは bash -c の中で展開する
+no_  "Linux では Termux 扱いしない"            bash -c 'unset TERMUX_VERSION; PREFIX=/usr; source "$1"; is_termux' _ "${ROOT_DIR}/yt-fzf.sh"
+eq   "Linux の保存先の標準は ~/Downloads のまま" "$DEFAULT_DIR" "${HOME}/Downloads"
+eq   "Linux では yt-dlp に引数を足さない"       "${#YTDLP_EXTRA_ARGS[@]}" "0"
+eq   "Linux では保存場所の案内を出さない"       "$(notice_termux_storage < /dev/null)" ""
+TSTUB="$(mktemp -d)"
+printf '#!/bin/sh\ncat > "%s/clip"\n' "$TSTUB" > "$TSTUB/termux-clipboard-set"; chmod +x "$TSTUB/termux-clipboard-set"
+# shellcheck disable=SC2030,SC2031
+( unset WAYLAND_DISPLAY DISPLAY TERMUX_VERSION; PREFIX=/usr; PATH="$TSTUB:$PATH"; copy_to_clipboard "https://l" )
+no_  "Linux では termux-clipboard-set を使わない" test -e "$TSTUB/clip"
+
+section "Android（Termux）対応 — Termux のとき"
+# shellcheck disable=SC2016  # $1 などは bash -c の中で展開する
+yes_ "TERMUX_VERSION があれば Termux"          bash -c 'TERMUX_VERSION=0.118; source "$1"; is_termux' _ "${ROOT_DIR}/yt-fzf.sh"
+# shellcheck disable=SC2016  # $1 などは bash -c の中で展開する
+yes_ "PREFIX が com.termux なら Termux"        bash -c 'unset TERMUX_VERSION; PREFIX=/data/data/com.termux/files/usr; source "$1"; is_termux' _ "${ROOT_DIR}/yt-fzf.sh"
+# shellcheck disable=SC2016
+eq   "Termux の保存先の標準はスマホの Download" \
+     "$(bash -c 'TERMUX_VERSION=1; source "$1"; echo "$DEFAULT_DIR"' _ "${ROOT_DIR}/yt-fzf.sh" 2>/dev/null)" "${HOME}/storage/downloads"
+printf '#!/bin/sh\n' > "$TSTUB/node"; chmod +x "$TSTUB/node"
+# shellcheck disable=SC2030,SC2031
+eq   "deno が無く node があれば --js-runtimes node を付ける" \
+     "$( ( TERMUX_VERSION=1; PATH="$TSTUB"; setup_ytdlp_extra_args; echo "${YTDLP_EXTRA_ARGS[*]}" ) )" "--js-runtimes node"
+printf '#!/bin/sh\n' > "$TSTUB/deno"; chmod +x "$TSTUB/deno"
+# shellcheck disable=SC2030,SC2031
+eq   "deno があれば何も足さない（yt-dlp が deno を使う）" \
+     "$( ( TERMUX_VERSION=1; PATH="$TSTUB"; setup_ytdlp_extra_args; echo "${#YTDLP_EXTRA_ARGS[@]}" ) )" "0"
+rm -f "$TSTUB/deno"
+# shellcheck disable=SC2016  # $1 などは bash -c の中で展開する
+yes_ "node があれば JavaScript 実行環境ありとみなす" bash -c 'TERMUX_VERSION=1; source "$1"; PATH="$2:$PATH"; has_js_runtime' _ "${ROOT_DIR}/yt-fzf.sh" "$TSTUB"
+# shellcheck disable=SC2030,SC2031
+( unset WAYLAND_DISPLAY DISPLAY; TERMUX_VERSION=1; PATH="$TSTUB:$PATH"; copy_to_clipboard "https://t" )
+eq   "termux-clipboard-set でコピーする"       "$(cat "$TSTUB/clip" 2>/dev/null)" "https://t"
+mkdir -p "$TSTUB/pip"; printf '#!/data/data/com.termux/files/usr/bin/python3\n' > "$TSTUB/pip/yt-dlp"; chmod +x "$TSTUB/pip/yt-dlp"
+# shellcheck disable=SC2030,SC2031
+eq   "pip で入れた yt-dlp の更新は [default] を付けない" \
+     "$( ( TERMUX_VERSION=1; pacman() { return 1; }; PATH="$TSTUB/pip:$PATH"; ytdlp_update_cmd ) )" "pip install -U yt-dlp yt-dlp-ejs"
+
+# 再生: 動画は取り出した URL を am start で動画プレーヤーに渡す
+printf '#!/bin/sh\necho "https://direct.example/v"\n' > "$TSTUB/yt-dlp"
+printf '#!/bin/sh\necho "$@" > "%s/am.log"\n' "$TSTUB" > "$TSTUB/am"
+chmod +x "$TSTUB/yt-dlp" "$TSTUB/am"
+# shellcheck disable=SC2030,SC2031
+( TERMUX_VERSION=1; wait_key() { :; }; PATH="$TSTUB:$PATH"; play_stream "https://youtu.be/x" video t > /dev/null 2>&1 )
+eq   "動画は動画プレーヤーのアプリに渡す" "$(cat "$TSTUB/am.log" 2>/dev/null)" "start -a android.intent.action.VIEW -t video/* -d https://direct.example/v"
+# 音声は mpv で映像なし再生。yt-dlp の出力は fd 3 で受け取り、標準入力（キーボード）は空けておく
+printf '#!/bin/sh\necho DATA\n' > "$TSTUB/yt-dlp"
+printf '#!/bin/bash\necho "$*" > "%s/mpv.log"; cat <&3 >> "%s/mpv.log"\n' "$TSTUB" "$TSTUB" > "$TSTUB/mpv"
+chmod +x "$TSTUB/yt-dlp" "$TSTUB/mpv"
+# shellcheck disable=SC2030,SC2031
+( TERMUX_VERSION=1; wait_key() { :; }; PATH="$TSTUB:$PATH"; play_stream "https://youtu.be/x" audio t > /dev/null 2>&1 < /dev/null )
+yes_ "音声は映像なしで再生する"        grep -q -- '--vid=no' "$TSTUB/mpv.log"
+yes_ "音声のデータは fd 3 で mpv に渡す" grep -qx 'DATA' "$TSTUB/mpv.log"
+rm -rf "$TSTUB"
+
+# --------------------------------------------
 section "版の一致"
 eq "yt-fzf.sh の VERSION と PKGBUILD の pkgver が同じ" "$VERSION" "$(sed -n 's/^pkgver=//p' "${ROOT_DIR}/PKGBUILD")"
 

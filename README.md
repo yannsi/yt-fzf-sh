@@ -23,6 +23,7 @@
 - 音楽CD用の WAV への変換と、音楽CDへの書き込み（`cdrdao` なら日本語の曲名入り＝CD-Text）
 - 保存先フォルダの選択・記憶（次回起動時も同じ場所を使用）
 - 各メニューに「戻る」「終了」を用意（誤操作しても迷わない）
+- Android スマホでも Termux の上で使える（「Android（Termux）で使う」を参照）
 
 ## 必要なもの
 
@@ -46,6 +47,7 @@ URL 確認機能で自動コピーを使う場合、以下のいずれかがあ�
 - Wayland: `wl-clipboard`（`wl-copy`）
 - X11: `xclip` または `xsel`
 - macOS: `pbcopy`（標準搭載）
+- Android（Termux）: `termux-clipboard-set`（Termux:API アプリと `pkg install termux-api`）
 
 ## インストール（Arch Linux）
 
@@ -110,6 +112,43 @@ sudo chmod a+rx /usr/local/bin/yt-dlp
 # deno（YouTube の暗号の処理に必要。apt に無いことが多いので公式の方法で入れる）
 curl -fsSL https://deno.land/install.sh | sh
 ```
+
+## Android（Termux）で使う
+
+Android スマホでも、[Termux](https://termux.dev/)（スマホの中で動くターミナルのアプリ）の上で同じメニューのまま使えます。指で画面をタップしても項目を選べます。
+
+### 入れ方
+
+1. Termux を入れます（F-Droid か、Termux の GitHub のリリースから入れるのがおすすめです）。
+2. Termux を開いて、次のコマンドを順に実行します。
+
+```bash
+pkg update
+pkg install git fzf ffmpeg mpv nodejs python
+pip install yt-dlp yt-dlp-ejs
+termux-setup-storage        # 「許可」を押す（スマホの Download フォルダに保存できるようになる）
+git clone https://github.com/yannsi/yt-fzf-sh.git
+cd yt-fzf-sh
+bash install.sh
+yt-fzf
+```
+
+- `deno` は Android 用が無いため、代わりに `node`（`nodejs`）を使います。yt-fzf が自動で `--js-runtimes node` を付けるので、設定は要りません。
+- `yt-dlp` は `pip` で入れます。`yt-dlp[default]` は Android では入れるのに失敗しやすいため、YouTube に要る `yt-dlp-ejs` だけを一緒に入れます。更新は `pip install -U yt-dlp yt-dlp-ejs` です。
+- `install.sh` は、Termux ではコマンドの置き場所（`$PREFIX/bin`）に入れ、1行目を Termux 用に書き換えます。
+
+### スマホでの動き（パソコンとの違い）
+
+| 機能 | Termux での動き |
+|---|---|
+| 保存先 | 最初はスマホの「Download」フォルダ（`~/storage/downloads`）。CONFIG で変えられます |
+| STREAM（動画の再生） | 動画プレーヤーのアプリ（mpv-android・VLC など）で開きます。映像と音声が1つになった形式しか渡せないため、画質は低め（360p 程度）です。きれいに見たいときは VIDEO で保存してから見てください |
+| LISTEN（音声のみ再生） | Termux の中で音だけ再生します（Q で終了） |
+| PLAY（手元のファイルの再生） | 音だけ再生します（加工した音の確認用） |
+| URL のコピー | Termux:API アプリと `pkg install termux-api` があれば自動でコピーします |
+| 音楽CDへの書き込み（CDBURN） | スマホには CD ドライブが無いので、メニューに出ません（CD 用の WAV を作る CDWAV は使えます） |
+
+画面を消しても音を止めたくないときは、先に `termux-wake-lock` を実行しておくと、Android に Termux を止められにくくなります。
 
 ### ファイル構成
 
@@ -282,6 +321,7 @@ CD の規格で 4 秒未満の曲は書き込めないため、短い曲は後�
 | `LISTEN_FORMAT` | LISTEN（音声のみ再生）の形式 | `'ba/b'` |
 | `SEARCH_COUNT` | 検索結果の件数（1〜50） | `15` |
 | `CD_MAX_SECONDS` | 音楽CDに入る時間の上限（秒）。74 分の CD-R なら `4440` | `4800` |
+| `TERMUX_VIDEO_FORMAT` | Android（Termux）の STREAM で動画プレーヤーに渡す形式（映像と音声が1つになった形式だけ） | `'b'` |
 
 このファイルはプログラムとして実行はせず、上の項目の「名前=値」だけを読み込みます。値のうしろに空白をあけて `# メモ` を書いてもかまいません（例: `SEARCH_COUNT=30 # 多めに`）。
 
