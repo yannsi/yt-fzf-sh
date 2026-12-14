@@ -8,7 +8,7 @@
 
 # --- 設定 ---
 # バージョン（PKGBUILD の pkgver と同じ値にする）
-VERSION="1.3.1"
+VERSION="1.3.2"
 
 # Android の Termux で動いているか。
 # Termux は起動時に TERMUX_VERSION を入れ、コマンドを $PREFIX（…/com.termux/files/usr）に置く。
@@ -245,7 +245,7 @@ TEMP_PLAYLOG=$(mktemp)  # 再生時の mpv の出力（失敗したときの表�
 TEMP_CD_DIR=""          # 音楽CDに書き込む WAV を置く一時フォルダ（書き込むときだけ作る）
 
 cleanup() {
-    rm -f "$TEMP_RESULT" "$TEMP_LIST" "$TEMP_ERR" "$TEMP_PATHS" "$TEMP_MARKER" "$TEMP_PLAYLOG"
+    rm -f "$TEMP_RESULT" "$TEMP_LIST" "$TEMP_ERR" "$TEMP_PATHS" "$TEMP_MARKER" "$TEMP_PLAYLOG" "${TEMP_PLAYLOG}.mpv"
     [ -n "$TEMP_CD_DIR" ] && rm -rf "$TEMP_CD_DIR"
 }
 trap cleanup EXIT
@@ -542,6 +542,21 @@ play_stream() {
     _report_play_result "$rc" "$hint"
 }
 
+# 【Termux】mpv で音だけ再生する（引数は mpv にそのまま渡す）。
+# 画面（標準出力・標準エラー）は mpv にそのまま使わせる。ファイルに向けると、mpv が
+# キー操作（Q で終了、スペースで一時停止、9 / 0 で音量）を受け付けなかった（2026年12月、実機で確認）。
+# 画面には再生時間の行だけを出し、失敗したときの表示用に、mpv の記録は別のファイルに書かせて
+# エラーの行（[e] / [f]）だけを TEMP_PLAYLOG に足す。終わったら画面を消す（mpv の表示が残るため）。
+_mpv_audio_termux() {
+    local mpvlog="${TEMP_PLAYLOG}.mpv" rc
+    mpv --vid=no --msg-level=all=error,statusline=status --log-file="$mpvlog" "$@"
+    rc=$?
+    grep -E '\]\[(e|f)\]' "$mpvlog" >> "$TEMP_PLAYLOG" 2>/dev/null
+    rm -f "$mpvlog"
+    clear
+    return "$rc"
+}
+
 # 【Termux】ストリーミング再生
 #   audio: Termux の中の mpv で音だけ再生する（画面を消しても Termux が動いていれば鳴る）
 #   video: 動画の URL を取り出し、スマホの動画プレーヤー（mpv-android・VLC など）に渡す。
@@ -554,11 +569,11 @@ _play_stream_termux() {
 
     if [ "$mode" == "audio" ]; then
         _need_mpv || return
-        show_status "$C_MAIN" "再生中... （Q キーで終了）"
+        show_status "$C_MAIN" "再生中... （Q で終了、スペースで一時停止、9 / 0 で音量）"
         : > "$TEMP_PLAYLOG"
-        mpv --vid=no \
+        _mpv_audio_termux \
             --cache=yes --demuxer-max-bytes=500MiB --demuxer-max-back-bytes=150MiB \
-            fd://3 >> "$TEMP_PLAYLOG" 2>&1 \
+            fd://3 \
             3< <(yt-dlp "${YTDLP_EXTRA_ARGS[@]}" -q --no-warnings --no-playlist --playlist-items 1 \
                     --socket-timeout 10 -f "$LISTEN_FORMAT" --merge-output-format mkv \
                     -o - "$url" 2>> "$TEMP_PLAYLOG")
@@ -611,8 +626,9 @@ play_local() {
     _need_mpv || return
     # 【Termux】画面（ウィンドウ）が無いので、音だけ再生する（加工した音の確認用）
     if is_termux; then
-        show_status "$C_MAIN" "音声を再生中... （Q キーで終了、> / < で次 / 前のファイル）"
-        mpv --vid=no --keep-open=no "$@" > "$TEMP_PLAYLOG" 2>&1
+        show_status "$C_MAIN" "音声を再生中... （Q で終了、スペースで一時停止、9 / 0 で音量、> / < で次 / 前）"
+        : > "$TEMP_PLAYLOG"
+        _mpv_audio_termux --keep-open=no "$@"
         local rc=$?
         printf '\033[1A\r\033[2K'
         _report_play_result "$rc" ""

@@ -148,6 +148,14 @@ yt-fzf
 | URL のコピー | Termux:API アプリと `pkg install termux-api` があれば自動でコピーします |
 | 音楽CDへの書き込み（CDBURN） | スマホには CD ドライブが無いので、メニューに出ません（CD 用の WAV を作る CDWAV は使えます） |
 
+再生中は、`Q` で終了、スペースで一時停止、`9` / `0` で音量を下げる / 上げることができます。
+
+Termux では、スマホの音量ボタンは標準で別の役目（音量 下 = Ctrl キーなど）になっています。音量ボタンで音量を変えたいときは、一度だけ次の1行を実行してください。
+
+```bash
+mkdir -p ~/.termux && echo "volume-keys = volume" >> ~/.termux/termux.properties && termux-reload-settings
+```
+
 画面を消しても音を止めたくないときは、先に `termux-wake-lock` を実行しておくと、Android に Termux を止められにくくなります。
 
 ### ファイル構成
