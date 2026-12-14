@@ -2092,7 +2092,7 @@ cli_listen() {
     command -v mpv &>/dev/null || { echo "音声の再生には mpv が必要です" >&2; return 1; }
     yt-dlp "${YTDLP_EXTRA_ARGS[@]}" -q --no-warnings --no-playlist --playlist-items 1 \
         --socket-timeout 10 -f "$LISTEN_FORMAT" --merge-output-format mkv -o - "$url" \
-    | mpv --vid=no --no-terminal \
+    | mpv --vid=no --terminal=no \
         --cache=yes --demuxer-max-bytes=500MiB --demuxer-max-back-bytes=150MiB -
     rc=${PIPESTATUS[1]}
     # 4 = 止められた（SIGTERM・Q キー）。普通の終わりとして扱う

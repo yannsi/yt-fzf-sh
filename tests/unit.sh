@@ -385,7 +385,7 @@ yes_ "--save に URL が無ければ 1" grep -q "rc=1" <<< "$(c_save audio "")"
 # 再生: yt-dlp の出力を mpv に流し、表示・キー操作なしで音だけ鳴らす
 : > "$CSTUB/log"
 eq "--listen は mpv が止められた（4）なら 0" "$(MPV_RC=4 c_run cli_listen "https://youtu.be/a"; echo "rc=$?")" "rc=0"
-yes_ "--listen は表示なし・映像なしで、yt-dlp の出力を受け取る" grep -q -- "--vid=no --no-terminal .* - | SOUND" "$CSTUB/log"
+yes_ "--listen は表示なし・映像なしで、yt-dlp の出力を受け取る" grep -q -- "--vid=no --terminal=no .* - | SOUND" "$CSTUB/log"
 yes_ "--listen は LISTEN の形式で取る" grep -qF -- "-f $LISTEN_FORMAT" "$CSTUB/log"
 eq "--listen は mpv の失敗を返す" "$(MPV_RC=2 c_run cli_listen "https://youtu.be/a" >/dev/null; echo "rc=$?")" "rc=2"
 eq "--listen に URL が無ければ 1" "$(c_run cli_listen "" >/dev/null; echo "rc=$?")" "rc=1"
