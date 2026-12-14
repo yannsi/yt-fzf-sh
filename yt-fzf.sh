@@ -691,7 +691,7 @@ ask_download_options() {
     DL_OUTPUT_TMPL="%(title).${TITLE_MAX_BYTES}B.%(ext)s"
     DL_DO_NORM=0
     DL_LABEL=""
-    DL_SUBS="none"   # 字幕: none / embed（動画に入れる）/ srt（字幕ファイルを横に保存）
+    DL_SUBS="none"   # 字幕: none / embed（動画に入れる）
 
     # --- 時間指定（1本だけ保存するとき） ---
     local RANGE_CHOICE="FULL     全体をダウンロード"
@@ -788,25 +788,20 @@ ask_download_options() {
         DL_LABEL="[ 音声を抽出中: ${FMT}${NOTE} ]"
     fi
 
-    # --- 字幕 ---
+    # --- 字幕（動画のときだけ） ---
     # 時間指定のときは聞かない（字幕は動画全体の時間で付くので、切り出した部分とずれるため）
-    if [ "$RANGE_CHOICE" != "RANGE    範囲を指定する" ]; then
-        local -a sub_items=("NONE     字幕なし")
-        if [ "$mode" == "video" ]; then
-            sub_items+=("EMBED    動画に字幕を入れる（プレーヤーでオン・オフできる）")
-        fi
-        sub_items+=("SRT      字幕ファイル（.srt）を横に保存（メモ帳で読める）")
+    # 【経緯】字幕ファイル（.srt）を横に保存する選択肢も作ったが、Android では
+    #   開くアプリが無く一覧にも出にくいため、使わないことにした（動画に入れるだけにする）。
+    if [ "$mode" == "video" ] && [ "$RANGE_CHOICE" != "RANGE    範囲を指定する" ]; then
         local SUB_CHOICE
-        SUB_CHOICE=$(fzf_menu "字幕も保存しますか？（日本語・英語。無ければ自動字幕）" \
-            "${sub_items[@]}" \
+        SUB_CHOICE=$(fzf_menu "字幕を動画に入れますか？（日本語・英語。無ければ自動字幕）" \
+            "NONE     字幕なし" \
+            "EMBED    動画に字幕を入れる（プレーヤーでオン・オフできる）" \
             "BACK     戻る" \
             "EXIT     終了")
         [ "$SUB_CHOICE" == "EXIT     終了" ] && do_exit
         if [ -z "$SUB_CHOICE" ] || [ "$SUB_CHOICE" == "BACK     戻る" ]; then return 1; fi
-        case "${SUB_CHOICE%% *}" in
-            EMBED) DL_SUBS="embed" ;;
-            SRT)   DL_SUBS="srt" ;;
-        esac
+        [ "${SUB_CHOICE%% *}" == "EMBED" ] && DL_SUBS="embed"
     fi
     return 0
 }
@@ -824,11 +819,11 @@ _sub_lang_meta() {
     esac
 }
 
-# 保存したファイルの字幕を取得する（DL_SUBS が embed / srt のとき）。
+# 保存した動画の字幕を取得して、動画（MP4）に入れる（DL_SUBS が embed のとき）。
 #   $1 = URL / $2 = 保存したファイル
 # 字幕は動画・音声とは別に取る。一緒に取ると、字幕の取得に失敗したとき
 # （YouTube が一時的に断る 429 など）に、動画の保存まで失敗扱いになるため。
-# 字幕ファイルは「保存したファイルの名前.言語.srt」になる。
+# 字幕ファイルはいったん「保存したファイルの名前.言語.srt」で作り、動画に入れたら消す。
 # 戻り値: 0 = 取れた（または字幕が無かった）/ 1 = 失敗 / 2 = Ctrl+C で中断
 fetch_subtitles() {
     local url="$1" saved="$2"
@@ -867,12 +862,6 @@ fetch_subtitles() {
             return 1
         fi
         show_status "$C_ERR" "この動画には日本語・英語の字幕がありませんでした"
-        return 0
-    fi
-
-    if [ "$DL_SUBS" == "srt" ]; then
-        show_status "$C_OK" "[ 字幕を保存しました ]"
-        for f in "${subs[@]}"; do echo "  $f"; done
         return 0
     fi
 
@@ -1011,7 +1000,7 @@ _do_download() {
         fi
     fi
 
-    # 字幕（動画・音声の保存と音量の正規化が済んでから。正規化で作り直すと字幕が消えるため）
+    # 字幕（動画の保存と音量の正規化が済んでから。正規化で作り直すと字幕が消えるため）
     if [ "$DL_SUBS" != "none" ]; then
         fetch_subtitles "$url" "$saved"
         if [ $? -eq 2 ]; then
@@ -1949,9 +1938,8 @@ fzf のメニューで YouTube 動画を検索・再生・保存するツール�
   時間指定  「開始-終了」で範囲を切り出し（例: 0:00-1:00、1:20:00-1:25:30）
             ファイル名に範囲が付きます（例: タイトル [0-00_1-00].mp3）
   音量正規化  音量をそろえます（形式・サンプルレートは元のまま）
-  字幕      日本語・英語の字幕（無ければ自動字幕）を一緒に保存（時間指定のときは使えません）
-            EMBED  動画に入れる（プレーヤーでオン・オフ。VIDEO のみ）
-            SRT    字幕ファイル（タイトル.ja.srt など）を横に保存
+  字幕      VIDEO のとき、日本語・英語の字幕（無ければ自動字幕）を動画に入れられます
+            （プレーヤーでオン・オフ。時間指定のときは使えません）
 
 手元のファイルの加工（LOCAL）:
   選び方    保存先フォルダの一覧から選ぶ（Tab で複数選択）／場所を入力（ドラッグ＆ドロップ可）

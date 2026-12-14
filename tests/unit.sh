@@ -285,13 +285,15 @@ for l in ja en-US; do printf '1\n00:00:00,000 --> 00:00:00,500\nこんにちは\
 STUB
 chmod +x "$SSTUB/yt-dlp"
 saved="$SDIR/曲 [0-00_1-00] 100%.mp4"
+# 偽の ffmpeg（失敗する）: 字幕ファイルを見つけられたかを、失敗時の一覧の表示で確かめる
+printf '#!/bin/sh\nexit 1\n' > "$SSTUB/ffmpeg"; chmod +x "$SSTUB/ffmpeg"
 # shellcheck disable=SC2030,SC2031
-out=$( ( DL_SUBS=srt; PATH="$SSTUB:$PATH"; fetch_subtitles "https://youtu.be/x" "$saved" 2>&1 ) )
-yes_ "SRT: 名前に [ ] や % があっても字幕ファイルを見つける" grep -q "曲 \[0-00_1-00\] 100%.ja.srt" <<< "$out"
-yes_ "SRT: 字幕ファイルは横に残す" test -f "$SDIR/曲 [0-00_1-00] 100%.en-US.srt"
-rm -f "$SDIR"/*.srt
+out=$( ( DL_SUBS=embed; PATH="$SSTUB:$PATH"; fetch_subtitles "https://youtu.be/x" "$saved" 2>&1 ) )
+yes_ "名前に [ ] や % があっても字幕ファイルを見つける" grep -q "曲 \[0-00_1-00\] 100%.ja.srt" <<< "$out"
+yes_ "動画に入れられなかったら、字幕ファイルは横に残す" test -f "$SDIR/曲 [0-00_1-00] 100%.en-US.srt"
+rm -f "$SDIR"/*.srt "$SSTUB/ffmpeg"
 # shellcheck disable=SC2030,SC2031
-out=$( ( DL_SUBS=srt; NO_SUBS=1; export NO_SUBS; PATH="$SSTUB:$PATH"; fetch_subtitles "https://youtu.be/x" "$saved" 2>&1; echo "rc=$?" ) )
+out=$( ( DL_SUBS=embed; NO_SUBS=1; export NO_SUBS; PATH="$SSTUB:$PATH"; fetch_subtitles "https://youtu.be/x" "$saved" 2>&1; echo "rc=$?" ) )
 yes_ "字幕が無い動画は、そう知らせて成功扱い" grep -q "字幕がありませんでした" <<< "$out"
 yes_ "字幕が無くても失敗にしない"            grep -q "rc=0" <<< "$out"
 if command -v ffmpeg &>/dev/null && command -v ffprobe &>/dev/null; then
@@ -303,6 +305,13 @@ if command -v ffmpeg &>/dev/null && command -v ffprobe &>/dev/null; then
   no_ "EMBED: 入れたあとの字幕ファイルは消す" test -f "$SDIR/曲 [0-00_1-00] 100%.ja.srt"
 fi
 rm -rf "$SSTUB" "$SDIR"
+# 字幕の質問は VIDEO のときだけ（各メニューで先頭の選択肢を選んだことにする）
+# shellcheck disable=SC2030,SC2031
+hv=$( ( fzf_menu() { echo "$1" >&2; echo "$2"; }; ask_download_options video no ) 2>&1 >/dev/null )
+# shellcheck disable=SC2030,SC2031
+ha=$( ( fzf_menu() { echo "$1" >&2; echo "$2"; }; ask_download_options audio no ) 2>&1 >/dev/null )
+yes_ "VIDEO では字幕を聞く"   grep -q "字幕" <<< "$hv"
+no_  "AUDIO では字幕を聞かない" grep -q "字幕" <<< "$ha"
 
 # --------------------------------------------
 section "版の一致"
