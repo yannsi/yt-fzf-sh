@@ -261,7 +261,7 @@ yes_ "音声は映像なしで再生する"        grep -q -- '--vid=no' "$TSTUB
 yes_ "音声のデータは fd 3 で mpv に渡す" grep -qx 'DATA' "$TSTUB/mpv.log"
 # 手元のファイルの再生: mpv の画面出力は画面のまま（ファイルに向けるとキー操作が効かなかった）
 printf '#!/bin/bash\necho MPVOUT\n' > "$TSTUB/mpv"; chmod +x "$TSTUB/mpv"
-# shellcheck disable=SC2030,SC2031
+# shellcheck disable=SC2030,SC2031,SC2329
 ( TERMUX_VERSION=1; wait_key() { :; }; clear() { :; }; PATH="$TSTUB:$PATH"
   play_local /tmp/a.mp3 > "$TSTUB/screen" 2>&1 < /dev/null; cat "$TSTUB/screen" "$TEMP_PLAYLOG" > "$TSTUB/both"
   grep -c MPVOUT "$TEMP_PLAYLOG" > "$TSTUB/inlog" )
