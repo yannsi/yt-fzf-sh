@@ -326,6 +326,29 @@ fi
 eq "保存の名前は整理した fname を使う" "$( ( fzf_menu() { echo "$2"; }; ask_download_options audio no; echo "$DL_OUTPUT_TMPL" ) | tail -1 )" "%(fname).${TITLE_MAX_BYTES}B.%(ext)s"
 
 # --------------------------------------------
+section "URL を渡して起動 (open_url_menu / main URL)"
+# 操作メニューは偽物にして、どの URL で開いたかだけを見る
+# shellcheck disable=SC2030,SC2031
+u_menu() { ( show_action_menu() { echo "MENU $1 | $3"; }; wait_key() { :; }; open_url_menu "$1" ) 2>&1; }
+eq "動画の URL は操作メニューを開く" "$(u_menu "https://youtu.be/abc?si=xyz")" "MENU https://youtu.be/abc?si=xyz | URL 指定の動画"
+eq "前後の空白・改行は取る" "$(u_menu $' https://youtu.be/abc\n')" "MENU https://youtu.be/abc | URL 指定の動画"
+eq "空なら何もしない" "$(u_menu "")" ""
+yes_ "プレイリストの URL は案内だけ" grep -q "対応していません" <<< "$(u_menu "https://www.youtube.com/playlist?list=PL1")"
+no_  "プレイリストの URL では操作メニューを開かない" grep -q "MENU" <<< "$(u_menu "https://www.youtube.com/playlist?list=PL1")"
+# main を通す（依存チェックなどは偽物。メインメニューでは EXIT を選んだことにする）
+# shellcheck disable=SC2030,SC2031
+u_main() {
+  ( check_dependency() { :; }; notice_js_runtime() { :; }; notice_termux_storage() { :; }
+    clear() { :; }; show_action_menu() { echo "MENU $1"; }
+    fzf_menu() { echo "MAIN" >&2; echo "EXIT     終了"; }
+    main "$@" ) 2>&1
+}
+eq "yt-fzf URL で、その動画の操作メニューから始まり、戻るとメインメニュー" "$(u_main "https://www.youtube.com/watch?v=abc")" $'MENU https://www.youtube.com/watch?v=abc\nMAIN'
+eq "URL なしなら今までどおりメインメニューから" "$(u_main)" "MAIN"
+eq "URL でもオプションでもないものは今までどおり断る" "$( (main "abc") 2>&1 | head -1 )" "不明なオプション: abc"
+yes_ "ヘルプに URL の使い方が載る" grep -q "URL       その動画の操作メニュー" <<< "$(show_help)"
+
+# --------------------------------------------
 section "版の一致"
 eq "yt-fzf.sh の VERSION と PKGBUILD の pkgver が同じ" "$VERSION" "$(sed -n 's/^pkgver=//p' "${ROOT_DIR}/PKGBUILD")"
 

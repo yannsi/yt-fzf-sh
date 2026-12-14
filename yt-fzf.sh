@@ -8,7 +8,7 @@
 
 # --- 設定 ---
 # バージョン（PKGBUILD の pkgver と同じ値にする）
-VERSION="1.5.0"
+VERSION="1.6.0"
 
 # Android の Termux で動いているか。
 # Termux は起動時に TERMUX_VERSION を入れ、コマンドを $PREFIX（…/com.termux/files/usr）に置く。
@@ -1934,6 +1934,7 @@ show_help() {
 yt-fzf v${VERSION}
 
 使い方: ${name} [オプション]
+        ${name} URL       その動画の操作メニュー（再生・保存）から始める
 
 fzf のメニューで YouTube 動画を検索・再生・保存するツールです。
 手元の音声・動画ファイルの加工（時間指定・音量・音楽CD）もできます。
@@ -2008,6 +2009,23 @@ EOF
 
 # テストから関数だけを読み込めるよう、メイン処理は関数にまとめ、
 # 直接実行されたときだけ呼ぶ（source yt-fzf.sh では何も始まらない）。
+# URL（入力されたもの・起動時に渡されたもの）の操作メニューを開く。
+# 空白を取り、プレイリストやチャンネルの URL なら案内だけ出して戻る。
+open_url_menu() {
+    local url="${1//[[:space:]]/}"
+    [ -z "$url" ] && return 0
+    if is_collection_url "$url"; then
+        show_status "$C_ERR" "プレイリストやチャンネルの URL には対応していません"
+        echo "  動画1本の URL（https://www.youtube.com/watch?v=… など）を入力してください。"
+        echo "  プレイリストを再生中の URL（watch?v=…&list=…）なら、その動画1本だけを扱えます。"
+        wait_key
+        return 0
+    fi
+    show_action_menu "$url" "$TARGET_DIR" "URL 指定の動画"
+}
+
+START_URL=""   # 起動時に渡された URL（無ければ空）
+
 main() {
 
     # 起動オプション（ツールが未インストールでもヘルプは見られるよう、依存チェックより前に処理）
@@ -2021,6 +2039,10 @@ main() {
             echo "yt-fzf v${VERSION}"
             echo "本体の場所: $(realpath "$0" 2>/dev/null || echo "$0")"
             exit 0 ;;
+        http://*|https://*)
+            # URL を渡して起動したら、その動画の操作メニューから始める
+            # （Android では、YouTube アプリの「共有」から termux-asobi 経由でここに来る）
+            START_URL="$1" ;;
         *)
             echo "不明なオプション: $1" >&2
             echo "使い方は $(basename "$0") -h で確認できます。" >&2
@@ -2034,6 +2056,9 @@ main() {
     check_dependency ffprobe
     notice_js_runtime
     notice_termux_storage
+
+    # URL を渡して起動したとき。操作メニューで BACK を選ぶと、いつものメインメニューに進む
+    [ -n "$START_URL" ] && open_url_menu "$START_URL"
 
     while true; do
         MODE=$(fzf_menu "保存先: $(basename "$TARGET_DIR")" \
@@ -2070,16 +2095,7 @@ main() {
                 --print-query \
                 --no-sort \
                 --query="" | tail -1)
-            URL="${URL//[[:space:]]/}"
-            [ -z "$URL" ] && continue
-            if is_collection_url "$URL"; then
-                show_status "$C_ERR" "プレイリストやチャンネルの URL には対応していません"
-                echo "  動画1本の URL（https://www.youtube.com/watch?v=… など）を入力してください。"
-                echo "  プレイリストを再生中の URL（watch?v=…&list=…）なら、その動画1本だけを扱えます。"
-                wait_key
-                continue
-            fi
-            show_action_menu "$URL" "$TARGET_DIR" "URL 指定の動画"
+            open_url_menu "$URL"
             continue
         fi
 

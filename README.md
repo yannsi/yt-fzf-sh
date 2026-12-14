@@ -159,6 +159,8 @@ mkdir -p ~/.termux && echo "volume-keys = volume" >> ~/.termux/termux.properties
 
 画面を消しても音を止めたくないときは、先に `termux-wake-lock` を実行しておくと、Android に Termux を止められにくくなります。
 
+YouTube アプリの「共有」から yt-fzf を開くこともできます（YouTube アプリで「共有」→「Termux」を選ぶと、その動画の操作メニューが開きます）。この受け口（`~/bin/termux-url-opener`）は [termux-asobi](https://github.com/yannsi/termux-asobi) の `bash install.sh` で作られます。
+
 ### ファイル構成
 
 | ファイル | 内容 |
@@ -189,6 +191,14 @@ yt-fzf -h
 ```bash
 yt-fzf -v
 ```
+
+動画の URL を付けて起動すると、メインメニューを飛ばして、その動画の操作メニュー（再生・保存）から始まります。操作メニューで BACK を選ぶと、いつものメインメニューに進みます。
+
+```bash
+yt-fzf "https://www.youtube.com/watch?v=xxxxxxxxxxx"
+```
+
+URL に `&` が入るときは、上のように `"` で囲んでください（囲まないと、そこでコマンドが分かれてしまいます）。
 
 起動するとメインメニューが表示されます。
 
