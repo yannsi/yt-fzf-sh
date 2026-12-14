@@ -382,6 +382,28 @@ eq "--save video は 1080p の MP4" "$(c_save video "https://youtu.be/a" | head 
 yes_ "--save の種類が違えば使い方を出して 1" grep -q "使い方.*rc=1" <<< "$(c_save mp3 "https://youtu.be/a" | tr '\n' ' ')"
 yes_ "--save にプレイリストの URL は 1" grep -q "対応していません.*rc=1" <<< "$(c_save audio "https://www.youtube.com/playlist?list=PL1" | tr '\n' ' ')"
 yes_ "--save に URL が無ければ 1" grep -q "rc=1" <<< "$(c_save audio "")"
+eq "--save audio mp3 は MP3 に変換" "$(c_save audio "https://youtu.be/a" mp3 | head -1)" \
+  "DL https://youtu.be/a audio $TARGET_DIR no | -x --audio-format mp3 --audio-quality 0 | 0 none 0"
+eq "--save audio flac は FLAC" "$(c_save audio "https://youtu.be/a" flac | head -1)" \
+  "DL https://youtu.be/a audio $TARGET_DIR no | -x --audio-format flac --audio-quality 0 | 0 none 0"
+eq "--save video 720 は 720p" "$(c_save video "https://youtu.be/a" 720 | head -1)" \
+  "DL https://youtu.be/a video $TARGET_DIR no | -S res:720,vcodec:h264,acodec:m4a --merge-output-format mp4 | 0 none 0"
+eq "--save video best は最高画質" "$(c_save video "https://youtu.be/a" best | head -1)" \
+  "DL https://youtu.be/a video $TARGET_DIR no | -S res,fps,vcodec,acodec --merge-output-format mp4 | 0 none 0"
+yes_ "--save に知らない形式は 1" grep -q "知らない形式・画質です: ogg.*rc=1" <<< "$(c_save audio "https://youtu.be/a" ogg | tr '\n' ' ')"
+yes_ "--save で音声に動画の画質は 1" grep -q "rc=1" <<< "$(c_save audio "https://youtu.be/a" 720)"
+# メニューで選んだときも、今までと同じ設定になる（各メニューで選ぶ答えを順に渡す）
+# shellcheck disable=SC2030,SC2031,SC2329
+# （fzf_menu は $( ) の中で呼ばれるので、何番目の答えかはファイルに覚えておく）
+c_menu() { ( kotae=("$@"); kazu="$(mktemp)"; echo 1 > "$kazu"
+  fzf_menu() { local i; i=$(cat "$kazu"); echo "${kotae[$i]}"; echo $((i + 1)) > "$kazu"; }
+  ask_download_options "${kotae[0]}" no; echo "${DL_FORMAT_ARGS[*]}"; rm -f "$kazu" ); }
+eq "メニューの 720p" "$(c_menu video "NO       正規化しない" "720p / MP4" "NONE     字幕なし")" \
+  "-S res:720,vcodec:h264,acodec:m4a --merge-output-format mp4"
+eq "メニューの M4A" "$(c_menu audio "NO       正規化しない" "M4A      YouTube の元データのまま（劣化なし）")" \
+  "-x --audio-format m4a --audio-quality 0 -S acodec:m4a"
+eq "メニューの MP3 と音量正規化は、変換の中で正規化する" "$(c_menu audio "YES      正規化する" "MP3      どの機器でも再生できる")" \
+  "-x --audio-format mp3 --audio-quality 0 --postprocessor-args ExtractAudio:-af $LOUDNORM_FILTER -ar 48000"
 # 再生: yt-dlp の出力を mpv に流し、表示・キー操作なしで音だけ鳴らす
 : > "$CSTUB/log"
 eq "--listen は mpv が止められた（4）なら 0" "$(MPV_RC=4 c_run cli_listen "https://youtu.be/a"; echo "rc=$?")" "rc=0"

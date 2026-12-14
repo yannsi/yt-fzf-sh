@@ -8,7 +8,7 @@
 
 # --- 設定 ---
 # バージョン（PKGBUILD の pkgver と同じ値にする）
-VERSION="1.7.0"
+VERSION="1.8.0"
 
 # Android の Termux で動いているか。
 # Termux は起動時に TERMUX_VERSION を入れ、コマンドを $PREFIX（…/com.termux/files/usr）に置く。
@@ -705,6 +705,26 @@ check_not_live() {
     return 0
 }
 
+# 保存の形式・画質を DL_FORMAT_ARGS に入れる（メニューと --save で同じものを使う）。
+#   $1 = video / audio
+#   $2 = video: 1080 / 720 / best（最高画質）
+#        audio: mp3 / m4a / best / wav / flac
+# 知らない値なら 1 を返す。
+set_format_args() {
+    case "$1:$2" in
+        # 1080p/720p は H.264 + AAC を優先（どの機器でも再生しやすい MP4 にする）
+        video:1080) DL_FORMAT_ARGS=(-S "res:1080,vcodec:h264,acodec:m4a" --merge-output-format mp4) ;;
+        video:720)  DL_FORMAT_ARGS=(-S "res:720,vcodec:h264,acodec:m4a" --merge-output-format mp4) ;;
+        video:best) DL_FORMAT_ARGS=(-S "res,fps,vcodec,acodec" --merge-output-format mp4) ;;
+        audio:mp3|audio:m4a|audio:best|audio:wav|audio:flac)
+            DL_FORMAT_ARGS=(-x --audio-format "$2" --audio-quality 0)
+            # M4A は YouTube にある AAC 音声をそのまま使う（Opus を取ってきて AAC に変換し直さない）
+            [ "$2" == "m4a" ] && DL_FORMAT_ARGS+=(-S "acodec:m4a") ;;
+        *) return 1 ;;
+    esac
+    return 0
+}
+
 # 保存の設定（時間指定・音量正規化・画質 / 音声形式）をメニューで聞き、DL_* に入れる。
 #   $1 = video / audio
 #   $2 = yes なら時間指定も聞く（まとめて保存するときは聞かない）
@@ -759,7 +779,7 @@ ask_download_options() {
 
     # --- 画質 / 音声フォーマット ---
     if [ "$mode" == "video" ]; then
-        local QUALITY SORT
+        local QUALITY
         QUALITY=$(fzf_menu "画質を選択" \
             "1080p / MP4" \
             "720p / MP4" \
@@ -769,13 +789,11 @@ ask_download_options() {
         [ "$QUALITY" == "EXIT     終了" ] && do_exit
         if [ -z "$QUALITY" ] || [ "$QUALITY" == "BACK     戻る" ]; then return 1; fi
 
-        # 1080p/720p は H.264 + AAC を優先（どの機器でも再生しやすい MP4 にする）
         case "$QUALITY" in
-            "1080p / MP4") SORT="res:1080,vcodec:h264,acodec:m4a" ;;
-            "720p / MP4")  SORT="res:720,vcodec:h264,acodec:m4a" ;;
-            *)             SORT="res,fps,vcodec,acodec" ;;
+            "1080p / MP4") set_format_args video 1080 ;;
+            "720p / MP4")  set_format_args video 720 ;;
+            *)             set_format_args video best ;;
         esac
-        DL_FORMAT_ARGS=(-S "$SORT" --merge-output-format mp4)
         DL_LABEL="[ ダウンロード中 ]"
     else
         local AUDIO_FMT FMT NOTE=""
@@ -798,10 +816,7 @@ ask_download_options() {
             WAV)  FMT="wav"  ;;
             FLAC) FMT="flac" ;;
         esac
-        DL_FORMAT_ARGS=(-x --audio-format "$FMT" --audio-quality 0)
-
-        # M4A は YouTube にある AAC 音声をそのまま使う（Opus を取ってきて AAC に変換し直さない）
-        [ "$FMT" == "m4a" ] && DL_FORMAT_ARGS+=(-S "acodec:m4a")
+        set_format_args audio "$FMT"
 
         # MP3 / WAV / FLAC は必ず変換が入るので、その変換の中で音量正規化も行う。
         # （変換 → 正規化 と2回に分けると、時間がかかり MP3 は劣化も重なるため）
@@ -1938,8 +1953,8 @@ yt-fzf v${VERSION}
 
 画面（メニュー）を使わない使い方（ほかのスクリプトから呼ぶ用）:
   --search 言葉              検索結果を 1 件 1 行で出す（表示用の文字<TAB>動画ID<TAB>配信の状態）
-  --save audio URL           音声を保存（M4A。YouTube の元データのまま）
-  --save video URL           動画を保存（1080p / MP4）
+  --save audio URL [形式]    音声を保存。形式は mp3 / m4a / best / wav / flac（省略すると m4a）
+  --save video URL [画質]    動画を保存（MP4）。画質は 1080 / 720 / best（省略すると 1080）
   --listen URL               音だけ再生（表示・キー操作なし。mpv が終わるまで待つ）
   保存先は CONFIG で選んだフォルダです。
 
@@ -2042,30 +2057,41 @@ search_youtube() {
 # --- 画面（fzf）を使わない使い方 ---
 # スマホの画面の道具（termux-asobi の gamen）や、ほかのスクリプトから呼ぶためのもの。
 # メニューで聞く設定は、決まった値を使う。
-#   保存: 音声は M4A（YouTube の元データのまま）、動画は 1080p の MP4。時間指定・音量正規化・字幕なし
+#   保存: 形式・画質は選べる（省略すると音声は M4A、動画は 1080p の MP4）。時間指定・音量正規化・字幕なし
 #   保存先: CONFIG で選んだ保存先（いつもの保存先）
 
 # 保存の設定を決まった値にする（ask_download_options の代わり）
+#   $1 = video / audio、$2 = 形式・画質（set_format_args と同じ。省略すると音声 m4a・動画 1080）
+# 知らない形式・画質なら 1 を返す。
 set_default_download_options() {
+    local mode="$1" katachi="$2"
     DL_SECTION_ARGS=()
     DL_OUTPUT_TMPL="%(fname).${TITLE_MAX_BYTES}B.%(ext)s"
     DL_DO_NORM=0
     DL_SUBS="none"
-    if [ "$1" == "video" ]; then
-        DL_FORMAT_ARGS=(-S "res:1080,vcodec:h264,acodec:m4a" --merge-output-format mp4)
+    if [ -z "$katachi" ]; then
+        katachi="m4a"
+        [ "$mode" == "video" ] && katachi="1080"
+    fi
+    set_format_args "$mode" "$katachi" || return 1
+    if [ "$mode" == "video" ]; then
         DL_LABEL="[ ダウンロード中 ]"
     else
-        DL_FORMAT_ARGS=(-x --audio-format m4a --audio-quality 0 -S "acodec:m4a")
-        DL_LABEL="[ 音声を抽出中: m4a ]"
+        DL_LABEL="[ 音声を抽出中: ${katachi} ]"
     fi
 }
 
-# yt-fzf --save audio|video URL
+# yt-fzf --save audio|video URL [形式・画質]
 # 戻り値は do_download と同じ（0 = 保存できた / 1 = 失敗 / 2 = 中断 / 3 = 同じ名前のファイルがあった）
 cli_save() {
-    local mode="$1" url="${2//[[:space:]]/}"
+    local mode="$1" url="${2//[[:space:]]/}" katachi="${3:-}"
     if [ "$mode" != "audio" ] && [ "$mode" != "video" ]; then
-        echo "使い方: yt-fzf --save audio URL（音声）/ yt-fzf --save video URL（動画）" >&2
+        _cli_save_usage
+        return 1
+    fi
+    if ! set_default_download_options "$mode" "$katachi"; then
+        echo "知らない形式・画質です: $katachi" >&2
+        _cli_save_usage
         return 1
     fi
     if [ -z "$url" ]; then
@@ -2076,8 +2102,12 @@ cli_save() {
         echo "プレイリストやチャンネルの URL には対応していません（動画1本の URL にしてください）" >&2
         return 1
     fi
-    set_default_download_options "$mode"
     do_download "$url" "$mode" "$TARGET_DIR" no
+}
+
+_cli_save_usage() {
+    echo "使い方: yt-fzf --save audio URL [mp3 / m4a / best / wav / flac]（音声。省略すると m4a）" >&2
+    echo "        yt-fzf --save video URL [1080 / 720 / best]（動画。省略すると 1080）" >&2
 }
 
 # yt-fzf --listen URL
@@ -2139,7 +2169,7 @@ main() {
             check_dependency yt-dlp
             check_dependency ffmpeg
             check_dependency ffprobe
-            cli_save "${2:-}" "${3:-}"
+            cli_save "${2:-}" "${3:-}" "${4:-}"
             exit $? ;;
         --listen)
             check_dependency yt-dlp
