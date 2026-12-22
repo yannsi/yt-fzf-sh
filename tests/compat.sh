@@ -156,6 +156,21 @@ with yt_dlp.YoutubeDL({'quiet': True, 'writesubtitles': True, 'writeautomaticsub
         got = pick(manual, auto)
         if got != want:
             print(f'字幕の言語の選び方が期待と違う: {want} / 実際 {got}')
+# STREAM の画質の選び方: 縦長の動画（ショートなど）でも、横長と同じ 1080p を選ぶ
+for label, vertical in (('横長', False), ('縦長', True)):
+    formats = [{'format_id': 'a', 'url': 'http://x/a', 'ext': 'm4a', 'vcodec': 'none', 'acodec': 'mp4a.40.2'}]
+    for short in (480, 720, 1080, 1440):
+        long_ = short * 16 // 9
+        w, h = (short, long_) if vertical else (long_, short)
+        formats.append({'format_id': str(short), 'url': f'http://x/{short}', 'ext': 'mp4',
+                        'vcodec': 'avc1', 'acodec': 'none', 'width': w, 'height': h})
+    try:
+        with yt_dlp.YoutubeDL({'quiet': True, 'no_warnings': True, 'simulate': True, 'format': stream_fmt}) as ydl:
+            got = ydl.process_ie_result({'id': 'x', 'title': 'x', 'formats': formats, 'extractor': 'x',
+                                         'extractor_key': 'X', 'webpage_url': 'http://x/'}, download=False)['format_id']
+    except Exception as e:
+        got = f'{type(e).__name__}: {e}'
+    print(f'OK 再生の画質（{label}）' if got == '1080+a' else f'NG 再生の画質（{label}）: 1080+a のはずが {got}')
 for name, argv in cases.items():
     try:
         opts = yt_dlp.parse_options(argv + ['--ignore-config', 'https://example.invalid/'])

@@ -138,6 +138,19 @@ eq "隠しフォルダの下でも一覧に出る（隠しファイルは除く�
 rm -rf "$d"
 
 # --------------------------------------------
+section "保存先フォルダの一覧 (select_directory)"
+# 今のフォルダがリンクでも中が見え（Termux の ~/storage/downloads など）、リンクのフォルダも選べる。
+# 隠しフォルダ・ファイル・リンク切れは出ない
+d=$(mktemp -d); mkdir -p "$d/real/a b" "$d/real/.hide" "$d/other"; touch "$d/real/file"
+ln -s "$d/other" "$d/real/link"; ln -s "$d/none" "$d/real/broken"; ln -s "$d/real" "$d/downloads"
+for t in real downloads; do
+  out=$( ( fzf() { tail -n +5 >&2; echo "BACK     戻る (変更しない)"; }
+           select_directory "$d/$t" 2>&1 >/dev/null | tr '\n' '|' ) )
+  eq "中のフォルダとリンクのフォルダが出る（$t）" "$out" "a b|link|"
+done
+rm -rf "$d"
+
+# --------------------------------------------
 section "タグの読み取り (_tag)"
 # Opus / OGG はタグが音声の側に付いている。ファイル全体に無ければ、そちらを読む
 out=$( ( ffprobe() { case "$*" in *format_tags*) ;; *stream_tags*) echo "曲名" ;; esac; }; _tag x.opus title ) )

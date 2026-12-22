@@ -357,7 +357,7 @@ CD の規格で 4 秒未満の曲は書き込めないため、短い曲は後�
 
 | 項目 | 内容 | 標準の値 |
 |---|---|---|
-| `STREAM_FORMAT` | STREAM の画質（`yt-dlp -f` の書き方）。720p までなら `'bv*[height<=720]+ba/b'` | `'bv*[height<=1080]+ba/b'` |
+| `STREAM_FORMAT` | STREAM の画質（`yt-dlp -f` の書き方）。720p までなら、2か所の `1080` を `720` にする（`width` は縦長の動画用） | `'bv*[aspect_ratio<1][width<=1080]+ba/bv*[height<=1080]+ba/b'` |
 | `LISTEN_FORMAT` | LISTEN（音声のみ再生）の形式 | `'ba/b'` |
 | `SEARCH_COUNT` | 検索結果の件数（1〜50） | `15` |
 | `CD_MAX_SECONDS` | 音楽CDに入る時間の上限（秒）。74 分の CD-R なら `4440` | `4800` |
