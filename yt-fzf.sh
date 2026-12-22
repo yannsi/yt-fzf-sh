@@ -8,7 +8,7 @@
 
 # --- 設定 ---
 # バージョン（PKGBUILD の pkgver と同じ値にする）
-VERSION="1.8.1"
+VERSION="1.8.2"
 
 # Android の Termux で動いているか。
 # Termux は起動時に TERMUX_VERSION を入れ、コマンドを $PREFIX（…/com.termux/files/usr）に置く。
@@ -117,7 +117,9 @@ LOCAL_EXTS="mp3|m4a|aac|opus|ogg|oga|wav|flac|wma|webm|mp4|mkv|mov|m4v|avi"
 
 # --- 好みで変えられる設定（~/.yt-downloader/config に書くと、こちらより優先される） ---
 # ストリーミング再生（STREAM）で取得する画質（yt-dlp の -f と同じ書き方）
-STREAM_FORMAT='bv*[height<=1080]+ba/b'
+# 縦長の動画（ショートなど）は、幅で画質を決める。1080p でも高さは 1920 あるので、
+# 高さだけで選ぶと 480p 程度に落ちてしまうため（先頭の aspect_ratio<1 が縦長用の指定）
+STREAM_FORMAT='bv*[aspect_ratio<1][width<=1080]+ba/bv*[height<=1080]+ba/b'
 # 音声のみ再生（LISTEN）で取得する形式
 LISTEN_FORMAT='ba/b'
 # 【Termux】動画を再生するとき、スマホの動画プレーヤーに渡す形式。
@@ -137,8 +139,9 @@ if [ ! -f "$CONFIG_FILE" ]; then
 # 変えたい行の先頭の「#」を消して、値を書き換えてください。
 # 書いていない項目は、標準の値が使われます。
 
-# ストリーミング再生（STREAM）の画質。720p までにするなら height<=720
-#STREAM_FORMAT='bv*[height<=1080]+ba/b'
+# ストリーミング再生（STREAM）の画質。720p までにするなら、2か所の 1080 を 720 にする
+# （前半の width は縦長の動画用、後半の height は横長の動画用）
+#STREAM_FORMAT='bv*[aspect_ratio<1][width<=1080]+ba/bv*[height<=1080]+ba/b'
 
 # 音声のみ再生（LISTEN）の形式
 #LISTEN_FORMAT='ba/b'
@@ -429,14 +432,16 @@ select_directory() {
 
     while true; do
         local CHOICE
-        # find で1行1フォルダずつ出すので、スペースを含む名前でも分割されない
+        # find で1行1フォルダずつ出すので、スペースを含む名前でも分割されない。
+        # 末尾の / と -xtype は、リンクのフォルダも扱うため（Termux の ~/storage/downloads など。
+        # 付けないと、今のフォルダがリンクのとき中が空に見え、リンクのフォルダも一覧に出ない）
         CHOICE=$({
             printf '%s\n' \
                 "BACK     戻る (変更しない)" \
                 "SELECT   このフォルダに決定" \
                 "UP       .. (上の階層へ)" \
                 "EXIT     終了"
-            find "$temp_dir" -mindepth 1 -maxdepth 1 -type d ! -name '.*' -printf '%f\n' 2>/dev/null | sort
+            find "$temp_dir/" -mindepth 1 -maxdepth 1 -xtype d ! -name '.*' -printf '%f\n' 2>/dev/null | sort
         } | fzf "${FZF_OPTS[@]}" \
                 --header="保存先フォルダの選択  |  現在: $temp_dir" \
                 --header-first \
