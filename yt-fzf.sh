@@ -8,7 +8,7 @@
 
 # --- 設定 ---
 # バージョン（PKGBUILD の pkgver と同じ値にする）
-VERSION="1.8.0"
+VERSION="1.8.1"
 
 # Android の Termux で動いているか。
 # Termux は起動時に TERMUX_VERSION を入れ、コマンドを $PREFIX（…/com.termux/files/usr）に置く。
@@ -93,7 +93,8 @@ TITLE_MAX_BYTES_RANGE=180  # 範囲指定（ファイル名に時間範囲が付
 #   2. 【公式】【MV】(Official Music Video) [4K] のような、括弧で囲んだ飾りだけを取る
 #      （【ドラクエ】のような中身のある括弧は残す）
 #   3. うしろの #ハッシュタグ を取る（先頭にあるものは残す。全部取ると名前が空になるため。
-#      「C# 入門」の # は、あとに文字が続かないので取らない）
+#      「C# 入門」の # は、あとに文字が続かないので取らない。
+#      「実況 #1」「#12 ボス戦」のような番号も残す。取ると続きものが全部同じ名前になるため）
 #   4. 続いた空白を1つにし、前後に残った空白・区切り（｜ / ・ など）を取る
 #   5. 60 文字より長ければ、60 文字で切って「…」を付ける
 #   6. それでも空になったら（タイトルが【MV】だけ、など）、元のタイトルを使う
@@ -104,7 +105,7 @@ FNAME_ARGS=(
     --parse-metadata 'title:(?P<fname>.+)'
     --replace-in-metadata fname '[\U0001F000-\U0001FAFF\u2600-\u27BF\u2B00-\u2BFF\uFE0F\u200D\u20E3]' ''
     --replace-in-metadata fname '(?i)[【\[(（]\s*(?:公式|official(?:\s+(?:music\s+)?(?:video|mv|audio))?|music\s*video|mv|m/v|pv|lyrics?(?:\s+video)?|歌詞付き?|高画質|高音質|[48]k|hd|hq|1080p|字幕付き?|字幕あり|full(?:\s*(?:ver\.?|version))?|フル(?:ver\.?|バージョン)?|shorts?)\s*[】\])）]' ' '
-    --replace-in-metadata fname '(?<=\S)\s*[#＃][^\s#＃]+' ''
+    --replace-in-metadata fname '(?<=\S)\s*[#＃](?![0-9０-９]+(?![A-Za-z0-9０-９]))[^\s#＃]+' ''
     --replace-in-metadata fname '[\s\u3000]+' ' '
     --replace-in-metadata fname '^[\s|｜/／:：・,、-]+|[\s|｜/／:：・,、-]+$' ''
     --replace-in-metadata fname '^(.{60}).+$' '\1…'
@@ -265,12 +266,13 @@ TEMP_RESULT=$(mktemp)   # 検索結果
 TEMP_LIST=$(mktemp)     # fzf に渡す一覧
 TEMP_ERR=$(mktemp)      # 検索時のエラー出力
 TEMP_PATHS=$(mktemp)    # 保存されたファイルのパス
-TEMP_MARKER=$(mktemp)   # ダウンロード開始時刻の目印（スキップ判定用）
+TEMP_SOURCE=$(mktemp)   # ダウンロードする元データの拡張子と、作業中のファイル名
+TEMP_MARKER=$(mktemp)   # 字幕の取得を始めた時刻の目印（今回できた字幕を見分ける用）
 TEMP_PLAYLOG=$(mktemp)  # 再生時の mpv の出力（失敗したときの表示用）
 TEMP_CD_DIR=""          # 音楽CDに書き込む WAV を置く一時フォルダ（書き込むときだけ作る）
 
 cleanup() {
-    rm -f "$TEMP_RESULT" "$TEMP_LIST" "$TEMP_ERR" "$TEMP_PATHS" "$TEMP_MARKER" "$TEMP_PLAYLOG" "${TEMP_PLAYLOG}.mpv"
+    rm -f "$TEMP_RESULT" "$TEMP_LIST" "$TEMP_ERR" "$TEMP_PATHS" "$TEMP_SOURCE" "$TEMP_MARKER" "$TEMP_PLAYLOG" "${TEMP_PLAYLOG}.mpv"
     [ -n "$TEMP_CD_DIR" ] && rm -rf "$TEMP_CD_DIR"
 }
 trap cleanup EXIT
@@ -709,8 +711,9 @@ check_not_live() {
 #   $1 = video / audio
 #   $2 = video: 1080 / 720 / best（最高画質）
 #        audio: mp3 / m4a / best / wav / flac
-# 知らない値なら 1 を返す。
+# 知らない値なら 1 を返す。DL_KIND には「video-1080」「audio-mp3」のような種類の名前を入れる。
 set_format_args() {
+    DL_KIND="$1-$2"
     case "$1:$2" in
         # 1080p/720p は H.264 + AAC を優先（どの機器でも再生しやすい MP4 にする）
         video:1080) DL_FORMAT_ARGS=(-S "res:1080,vcodec:h264,acodec:m4a" --merge-output-format mp4) ;;
@@ -733,6 +736,7 @@ ask_download_options() {
     local mode="$1" allow_range="$2"
     DL_SECTION_ARGS=()
     DL_FORMAT_ARGS=()
+    DL_NORM_IN_CONVERT=""
     DL_OUTPUT_TMPL="%(fname).${TITLE_MAX_BYTES}B.%(ext)s"
     DL_DO_NORM=0
     DL_LABEL=""
@@ -822,7 +826,10 @@ ask_download_options() {
         # （変換 → 正規化 と2回に分けると、時間がかかり MP3 は劣化も重なるため）
         if [ "$DL_DO_NORM" -eq 1 ] && [[ "$FMT" =~ ^(mp3|wav|flac)$ ]]; then
             DL_FORMAT_ARGS+=(--postprocessor-args "ExtractAudio:-af $LOUDNORM_FILTER -ar 48000")
-            DL_DO_NORM=0   # 変換時に済ませたので、後からの正規化は行わない
+            DL_DO_NORM=0   # 変換時に済ませるので、後からの正規化は行わない
+            # ただし元データが初めからこの形式だと、yt-dlp は変換を飛ばす（正規化もされない）。
+            # そのときだけ後から正規化できるよう、形式を覚えておく（_do_download で使う）
+            DL_NORM_IN_CONVERT="$FMT"
             NOTE="・音量正規化あり"
         fi
         DL_LABEL="[ 音声を抽出中: ${FMT}${NOTE} ]"
@@ -848,7 +855,12 @@ ask_download_options() {
 
 # 字幕の言語。日本語と英語（en-US などの地域付きも）。
 # 「-orig」は YouTube の自動字幕の元の言語を表す別名で、中身が同じものが2つ取れてしまうので除く。
-SUB_LANGS='ja.*,en.*,-.*-orig'
+# 「ja-ko」「en-fr」のような「言語-元の言語」は、投稿者の字幕を YouTube が翻訳したもの。
+# 投稿者の字幕の言語の数だけ増え（5 言語で 10 本）、遅いうえに断られやすい（429）ので除く。
+# ただし英語からの日本語訳（ja-en）と日本語からの英語訳（en-ja）は、それしか無い動画があるので取り、
+# ふつうの日本語・英語の字幕も取れたときは使わない（fetch_subtitles）。
+# （yt-dlp は大文字と小文字を区別しない。en-US のような地域付きまで除かないよう (?-i:…) で区別させる）
+SUB_LANGS='ja.*,en.*,-.*-orig,-(ja|en)-(?-i:[a-z][a-z][a-z]?)(-.*)?,ja-en(-[A-Z][A-Z])?,en-ja(-[A-Z][A-Z])?'
 
 # 字幕ファイル名の言語（ja / en-US など）から、動画に入れるときの言語コード（3文字）と名前を返す
 _sub_lang_meta() {
@@ -857,6 +869,23 @@ _sub_lang_meta() {
         en*) echo "eng English" ;;
         *)   echo "und $1" ;;
     esac
+}
+
+# 字幕ファイルのうち「言語-元の言語」の翻訳を、ふつうの字幕もあれば消して除く。結果は REPLY_SUBS に入れる。
+#   $1 = 動画の名前（拡張子なし） / $2 = 言語 / $3 = 翻訳の元の言語 / 続けて字幕ファイル
+_drop_translated_subs() {
+    local base="$1" lang="$2" from="$3" f
+    local -a plain=() translated=()
+    shift 3
+    for f in "$@"; do
+        if [[ "${f##*/}" == "$base.$lang-$from"[.-]* ]]; then translated+=("$f"); else plain+=("$f"); fi
+    done
+    if [ ${#plain[@]} -gt 0 ]; then
+        [ ${#translated[@]} -gt 0 ] && rm -f "${translated[@]}"
+        REPLY_SUBS=("${plain[@]}")
+    else
+        REPLY_SUBS=("${translated[@]}")
+    fi
 }
 
 # 保存した動画の字幕を取得して、動画（MP4）に入れる（DL_SUBS が embed のとき）。
@@ -893,6 +922,9 @@ fetch_subtitles() {
         [[ "${f##*/}" == "$base".*.srt ]] || continue
         if [[ "${f##*/}" == "$base".ja*.srt ]]; then ja_subs+=("$f"); else other_subs+=("$f"); fi
     done
+    # 翻訳の字幕（ja-en / en-ja）は、ふつうの字幕が無いときだけ使う
+    _drop_translated_subs "$base" ja en "${ja_subs[@]}"; ja_subs=("${REPLY_SUBS[@]}")
+    _drop_translated_subs "$base" en ja "${other_subs[@]}"; other_subs=("${REPLY_SUBS[@]}")
     subs=("${ja_subs[@]}" "${other_subs[@]}")
 
     if [ ${#subs[@]} -eq 0 ]; then
@@ -938,7 +970,7 @@ fetch_subtitles() {
 
 # ask_download_options で決めた設定で1本ダウンロードし、結果を表示する。
 #   $1 = URL / $2 = video / audio / $3 = 保存先フォルダ / $4 = yes なら最後にキー入力を待つ
-# 戻り値: 0 = 保存できた / 1 = 失敗 / 2 = Ctrl+C で中断 / 3 = 同じ名前のファイルがあって保存しなかった
+# 戻り値: 0 = 保存できた / 1 = 失敗 / 2 = Ctrl+C で中断 / 3 = 同じ動画のファイルが既にあって保存しなかった
 #
 # Ctrl+C は yt-dlp にも届いて止まるが、yt-dlp は「失敗」として普通に終わるので、
 # そのままでは中断と失敗の区別がつかない（まとめて保存では次の動画に進んでしまっていた）。
@@ -955,25 +987,111 @@ do_download() {
     return "$rc"
 }
 
+# --- 保存の作業フォルダと、保存した記録 ---
+# ダウンロードと変換は、保存先の中の隠しフォルダ（動画・形式ごとに別）で行い、できあがってから
+# 保存先に移す。
+# 【経緯】以前は保存先で直接作業していた。yt-dlp は同じ名前のファイルがあると「ダウンロード済み」と
+#   みなすので、(1) 名前が同じ別の動画が保存されない、(2) 動画（MP4）を保存したあと同じ動画を MP3 で
+#   保存すると、保存済みの MP4 を元データとして使い、変換後に消してしまう、という問題があった。
+WORK_DIR_NAME=".yt-fzf-tmp"
+# どの動画をどこに保存したかの記録（1 行に「動画と形式<TAB>ファイルの場所」）。
+# 同じものをもう一度保存しようとしたとき、通信せずに「既にある」と分かる
+SAVED_LOG="${CONFIG_DIR}/saved"
+
+# 動画・形式・時間範囲を表す文字列（画質と音量正規化の違いは区別しない。ファイル名が同じになるため）
+_saved_key() {
+    local url="$1" kind="${DL_KIND:-}"
+    if [[ "$url" =~ (youtube\.com|youtu\.be|youtube-nocookie\.com)/ ]] &&
+       [[ "$url" =~ ([?\&]v=|youtu\.be/|/shorts/|/live/|/embed/)([A-Za-z0-9_-]{11})([^A-Za-z0-9_-]|$) ]]; then
+        url="youtube:${BASH_REMATCH[2]}"
+    fi
+    [[ "$kind" == video-* ]] && kind="video"
+    printf '%s %s %s' "$url" "$kind" "${DL_SECTION_ARGS[1]:-}"
+}
+
+# 記録を調べ、保存先（$2）にまだあればそのパスを出す
+_saved_lookup() {
+    local key="$1" dir="$2" k path found=""
+    [ -f "$SAVED_LOG" ] || return 1
+    while IFS=$'\t' read -r k path; do
+        [ "$k" == "$key" ] && [ "${path%/*}" == "$dir" ] && [ -f "$path" ] && found="$path"
+    done < <(grep -F -- "$key" "$SAVED_LOG")
+    [ -n "$found" ] && printf '%s\n' "$found"
+}
+
+# ファイルが、その URL の動画から保存したものか（yt-dlp が書き込んだ動画の URL で見分ける）
+_is_saved_from() {
+    local file="$1" page_url="$2" tag
+    tag=$(_tag "$file" purl)
+    [ -z "$tag" ] && tag=$(_tag "$file" comment)
+    [ -n "$page_url" ] && [ "$tag" == "$page_url" ]
+}
+
+# できあがったファイル（$1）を保存先（$2）に移し、移した先を REPLY に入れる。
+#   $3 = 動画のページの URL / $4 = 動画の ID
+# 同じ名前の別の動画があれば「名前 [動画ID].拡張子」にする。既にあるファイルには触らない。
+# 戻り値: 0 = 移した / 1 = 移せなかった / 3 = 同じ動画のファイルが既にある（REPLY はそのパス）
+_place_file() {
+    local file="$1" dir="$2" page_url="$3" id="$4"
+    local name="${1##*/}" base ext
+    base="${name%.*}"; ext="${name##*.}"
+    REPLY="$dir/$name"
+    if [ -e "$REPLY" ]; then
+        _is_saved_from "$REPLY" "$page_url" && return 3
+        id=$(_trim_bytes "${id//[^A-Za-z0-9_-]/_}" 24)
+        REPLY="$dir/$base [$id].$ext"
+        if [ -e "$REPLY" ]; then
+            _is_saved_from "$REPLY" "$page_url" && return 3
+            REPLY=$(_unique_path "$dir" "$base [$id]" "$ext")
+        fi
+    fi
+    mv -n -- "$file" "$REPLY" && [ ! -e "$file" ]
+}
+
+# 作業フォルダのうち、今回使ったもの（$1）が空なら片付ける
+_tidy_work_dir() {
+    [[ "$1" == */"$WORK_DIR_NAME"/* ]] || return 0
+    rmdir -- "$1" 2>/dev/null
+    rmdir -- "${1%/*}" 2>/dev/null
+    return 0
+}
+
+_dl_exists_report() {
+    show_status "$C_ERR" "同じ動画のファイルが既にあるため、保存しませんでした"
+    echo "  既存ファイル: $1"
+    echo "  作り直す場合は、既存ファイルを削除するか名前を変えてから実行してください。"
+    [ "$2" == "yes" ] && wait_key
+    return 3
+}
+
 _dl_interrupted_report() {
     show_status "$C_ERR" "中断しました（Ctrl+C）"
-    echo "  途中までのファイル（.part）が残ることがあります。同じ設定でもう一度保存すると、続きから始まります。"
+    echo "  途中までのファイルが、保存先の ${WORK_DIR_NAME} フォルダに残ることがあります。同じ設定でもう一度保存すると、続きから始まります。"
     [ "$1" == "yes" ] && wait_key
     return 2
 }
 
 _do_download() {
     local url="$1" mode="$2" output_dir="$3" wait="$4"
+    local key existing do_norm="$DL_DO_NORM"
+
+    echo ""
+    key=$(_saved_key "$url")
+    existing=$(_saved_lookup "$key" "$output_dir")
+    if [ -n "$existing" ]; then
+        _dl_exists_report "$existing" "$wait"
+        return 3
+    fi
 
     # --- ダウンロード実行 ---
-    echo ""
     show_status "$C_MAIN" "$DL_LABEL  完了まで画面をそのままにしてください"
     echo ""
 
     : > "$TEMP_PATHS"
-    touch "$TEMP_MARKER"
-    # --print-to-file で保存先のパスを記録（完了表示とスキップ判定に使う）
-    # --no-mtime でファイルの更新日時をダウンロード時刻にする（スキップ判定に使う）
+    : > "$TEMP_SOURCE"
+    # -P と -o で、保存先の中の作業フォルダ（動画の ID と形式ごと）に作る（上の説明を参照）
+    # --print-to-file で、できたファイルと動画の情報を記録する（保存先に移すときに使う）
+    # --no-mtime でファイルの更新日時をダウンロード時刻にする
     # --no-playlist でプレイリスト付き URL（watch?v=…&list=…）でも選んだ1本だけを保存する
     # --playlist-items 1 は念のための歯止め。プレイリストやチャンネルの URL が
     #   すり抜けてきても、全動画ではなく先頭の1本だけで止める
@@ -983,16 +1101,21 @@ _do_download() {
     #   名前を補う」仕組みでたまたま通っているだけで、似た名前のオプションが
     #   yt-dlp に増えると、その日からエラーで保存できなくなる。
     # "${FNAME_ARGS[@]}" でファイル名を分かりやすくする（上の FNAME_ARGS の説明を参照）
-    yt-dlp "${YTDLP_EXTRA_ARGS[@]}" -P "$output_dir" "${DL_FORMAT_ARGS[@]}" "${FNAME_ARGS[@]}" \
+    yt-dlp "${YTDLP_EXTRA_ARGS[@]}" -P "$output_dir/$WORK_DIR_NAME" "${DL_FORMAT_ARGS[@]}" "${FNAME_ARGS[@]}" \
         --no-playlist --playlist-items 1 \
         --match-filters "live_status!=?is_live & live_status!=?is_upcoming" \
         --embed-metadata --windows-filenames --no-mtime \
         --progress --newline \
         "${DL_SECTION_ARGS[@]}" \
-        --print-to-file after_move:filepath "$TEMP_PATHS" \
-        -o "$DL_OUTPUT_TMPL" "$url"
+        --print-to-file $'before_dl:%(ext)s\t%(filename)s' "$TEMP_SOURCE" \
+        --print-to-file $'after_move:%(webpage_url)s\t%(id)s\t%(filepath)s' "$TEMP_PATHS" \
+        -o "%(id).60B-${DL_KIND}/$DL_OUTPUT_TMPL" "$url"
     local exit_code=$?
     echo ""
+
+    local source_ext work_file
+    IFS=$'\t' read -r source_ext work_file < <(tail -n 1 "$TEMP_SOURCE")
+    _tidy_work_dir "${work_file%/*}"
 
     if [ "$USER_INTERRUPTED" -eq 1 ]; then
         _dl_interrupted_report "$wait"
@@ -1007,9 +1130,9 @@ _do_download() {
         return 1
     fi
 
-    local saved
-    saved=$(tail -n 1 "$TEMP_PATHS")
-    if [ -z "$saved" ] || [ ! -f "$saved" ]; then
+    local page_url id made saved
+    IFS=$'\t' read -r page_url id made < <(tail -n 1 "$TEMP_PATHS")
+    if [ -z "$made" ] || [ ! -f "$made" ]; then
         show_status "$C_ERR" "保存されたファイルを確認できませんでした"
         echo "  保存先フォルダ: $output_dir"
         echo "  上に「does not pass filter」と出ている場合は、ライブ配信中・配信開始前の動画です（保存できません）。"
@@ -1017,16 +1140,29 @@ _do_download() {
         return 1
     fi
 
-    # 開始時刻より古いファイル = 今回は作られていない（同名ファイルがあってスキップされた）
-    if [ ! "$saved" -nt "$TEMP_MARKER" ]; then
-        show_status "$C_ERR" "同じ名前のファイルが既にあるため、ダウンロードをスキップしました"
-        echo "  既存ファイル: $saved"
-        echo "  作り直す場合は、既存ファイルを削除するか名前を変えてから実行してください。"
-        [ "$wait" == "yes" ] && wait_key
+    # --- 作業フォルダから保存先に移す ---
+    _place_file "$made" "$output_dir" "$page_url" "$id"
+    local place_rc=$?
+    saved="$REPLY"
+    if [ "$place_rc" -eq 3 ]; then
+        rm -f -- "$made"   # 今回作業フォルダに作ったほう。既にあるファイルは残す
+        _tidy_work_dir "${made%/*}"
+        printf '%s\t%s\n' "$key" "$saved" >> "$SAVED_LOG"
+        _dl_exists_report "$saved" "$wait"
         return 3
+    elif [ "$place_rc" -ne 0 ]; then
+        show_status "$C_ERR" "保存先に移せませんでした"
+        echo "  ファイルはここに残っています: $made"
+        [ "$wait" == "yes" ] && wait_key
+        return 1
     fi
+    _tidy_work_dir "${made%/*}"
+    printf '%s\t%s\n' "$key" "$saved" >> "$SAVED_LOG"
 
-    if [ "$DL_DO_NORM" -eq 1 ]; then
+    # 変換の中で正規化するはずが、元データが初めからその形式で変換されなかったときは、ここで行う
+    [ -n "${DL_NORM_IN_CONVERT:-}" ] && [ "$source_ext" == "$DL_NORM_IN_CONVERT" ] && do_norm=1
+
+    if [ "$do_norm" -eq 1 ]; then
         show_status "$C_MAIN" "[ 音量を正規化中 ]"
         if ! normalize_file "$saved"; then
             if [ "$USER_INTERRUPTED" -eq 1 ]; then
@@ -1210,6 +1346,11 @@ _has_cover() {
         -of csv=p=0 "$1" 2>/dev/null | grep -qx 1
 }
 
+# 字幕が入っているか
+_has_subs() {
+    [ -n "$(ffprobe -v error -select_streams s -show_entries stream=index -of csv=p=0 "$1" 2>/dev/null)" ]
+}
+
 # 長さ（秒、整数）。分からなければ空
 _duration() {
     local d
@@ -1333,7 +1474,8 @@ convert_local_file() {
     local in="$1" out="$2" kind="$3" start="$4" len="$5" af="$6"
     local ext="${out##*.}"
     local tmp="${out%.*}.local-tmp.${ext}"
-    local in_args=() map_args=() codec_args=() other_args=() cover_args=() rate_args=() rate
+    local in_args=() map_args=() codec_args=() other_args=() extra_args=() rate_args=() rate
+    local meta_args=(-map_metadata 0)
     local plain_codec_args=() special=0
 
     [ -n "$start" ] && in_args=(-ss "$start")
@@ -1375,11 +1517,20 @@ convert_local_file() {
                     codec_args+=(-c:v copy)   # 音量だけ変えるときは映像はそのまま
                 fi
                 [[ "${ext,,}" =~ ^(mp4|m4v|mov)$ ]] && codec_args+=(-movflags +faststart)
+                # 動画に入っている字幕も引き継ぐ（AVI は字幕を持てない）
+                if [ "${ext,,}" != "avi" ] && _has_subs "$in"; then
+                    extra_args=(-map "0:s" -c:s copy); special=1
+                fi
             else
                 map_args=(-map 0:a:0)
             fi
             ;;
     esac
+
+    # Opus / OGG はタグ（曲名など）が音声の側に付いているので、ほかの形式へはそこから写す
+    if [[ "${in##*.}" =~ ^([oO][pP][uU][sS]|[oO][gG][gGaA])$ && ! "${ext,,}" =~ ^(opus|ogg|oga)$ ]]; then
+        meta_args=(-map_metadata 0:s:a:0)
+    fi
 
     [ -n "$af" ] && other_args+=(-af "$af")
     rate_args=(-ar "$rate")
@@ -1395,24 +1546,24 @@ convert_local_file() {
         fi
         # ジャケット画像は、画像を持てる形式（MP3 / M4A / FLAC）へ保存するときに引き継ぐ
         if [[ "${ext,,}" =~ ^(mp3|m4a|flac)$ ]] && _has_cover "$in" && ! _has_video "$in"; then
-            cover_args=(-map 0:v:0 -c:v copy -disposition:v:0 attached_pic); special=1
+            extra_args=(-map 0:v:0 -c:v copy -disposition:v:0 attached_pic); special=1
         fi
     fi
 
     if ffmpeg -nostdin -hide_banner -loglevel error -stats -y \
-            "${in_args[@]}" -i "$in" -map_metadata 0 \
-            "${map_args[@]}" "${cover_args[@]}" "${other_args[@]}" "${codec_args[@]}" "${rate_args[@]}" "$tmp"; then
+            "${in_args[@]}" -i "$in" "${meta_args[@]}" \
+            "${map_args[@]}" "${extra_args[@]}" "${other_args[@]}" "${codec_args[@]}" "${rate_args[@]}" "$tmp"; then
         mv -f "$tmp" "$out"
         return 0
     fi
     rm -f "$tmp"
     # Ctrl+C で止めたときはやり直さない
     [ "${USER_INTERRUPTED:-0}" -eq 1 ] && return 1
-    # 上の工夫（そのまま写す・画像の引き継ぎ）がファイルに合わなかったときは、
+    # 上の工夫（そのまま写す・画像や字幕の引き継ぎ）がファイルに合わなかったときは、
     # これまでどおり音声を作り直す方法でやり直す
     if [ "$special" -eq 1 ]; then
         if ffmpeg -nostdin -hide_banner -loglevel error -stats -y \
-                "${in_args[@]}" -i "$in" -map_metadata 0 \
+                "${in_args[@]}" -i "$in" "${meta_args[@]}" \
                 "${map_args[@]}" "${other_args[@]}" "${plain_codec_args[@]}" -ar "$rate" "$tmp"; then
             mv -f "$tmp" "$out"
             return 0
@@ -1988,6 +2139,7 @@ fzf のメニューで YouTube 動画を検索・再生・保存するツール�
             ファイル名に範囲が付きます（例: タイトル [0-00_1-00].mp3）
   ファイル名  タイトルから絵文字・【公式】【MV】などの飾り・うしろの #ハッシュタグ を取り、
             長いものは 60 文字で切ります（例: 【公式】曲名【MV】🍋 #タグ → 曲名.mp3）
+            #1 のような番号は残します。別の動画と同じ名前になるときは、動画の ID を付けます
   音量正規化  音量をそろえます（形式・サンプルレートは元のまま）
   字幕      VIDEO のとき、日本語・英語の字幕（無ければ自動字幕）を動画に入れられます
             （プレーヤーでオン・オフ。時間指定のときは使えません）
@@ -2052,6 +2204,8 @@ search_youtube() {
             $3 == "is_upcoming" { $1 = "[配信予定] " $1 }
             $3 == ""            { $3 = "not_live" }
             { print }'
+    # awk ではなく yt-dlp の終了コードを返す（検索の失敗を、呼び出し側が分かるように）
+    return "${PIPESTATUS[0]}"
 }
 
 # --- 画面（fzf）を使わない使い方 ---
@@ -2066,6 +2220,7 @@ search_youtube() {
 set_default_download_options() {
     local mode="$1" katachi="$2"
     DL_SECTION_ARGS=()
+    DL_NORM_IN_CONVERT=""
     DL_OUTPUT_TMPL="%(fname).${TITLE_MAX_BYTES}B.%(ext)s"
     DL_DO_NORM=0
     DL_SUBS="none"
@@ -2082,7 +2237,7 @@ set_default_download_options() {
 }
 
 # yt-fzf --save audio|video URL [形式・画質]
-# 戻り値は do_download と同じ（0 = 保存できた / 1 = 失敗 / 2 = 中断 / 3 = 同じ名前のファイルがあった）
+# 戻り値は do_download と同じ（0 = 保存できた / 1 = 失敗 / 2 = 中断 / 3 = 同じ動画のファイルが既にあった）
 cli_save() {
     local mode="$1" url="${2//[[:space:]]/}" katachi="${3:-}"
     if [ "$mode" != "audio" ] && [ "$mode" != "video" ]; then

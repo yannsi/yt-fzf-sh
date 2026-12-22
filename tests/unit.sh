@@ -417,8 +417,84 @@ c_main() { ( PATH="$CSTUB:$PATH"; check_dependency() { :; }; fzf_menu() { echo "
 eq "yt-fzf --search で結果だけ出して終わる" "$(c_main --search "x" | tail -1)" "rc=0"
 eq "yt-fzf --search はメニューを開かない" "$(c_main --search "x" | grep -c MENU)" "0"
 eq "yt-fzf --search に言葉が無ければ 1" "$(c_main --search 2>/dev/null | tail -1)" "rc=1"
+printf '#!/bin/sh\nexit 1\n' > "$CSTUB/yt-dlp"
+eq "--search は yt-dlp が失敗したら 0 以外を返す" "$(c_main --search "x" | tail -1)" "rc=1"
 yes_ "ヘルプに --save が載る" grep -q -- "--save audio URL" <<< "$(show_help)"
 rm -rf "$CSTUB"
+
+# --------------------------------------------
+section "保存の作業フォルダと重なる名前 (_do_download / _place_file)"
+KSTUB="$(mktemp -d)"; KDIR="$(mktemp -d)"
+# 偽の yt-dlp: 本物と同じように、作業フォルダに作って、動画の情報とパスを記録する。
+# 題名はどの動画でも同じ。URL の最後の「=」のあとを ID にし、ファイルの中身は URL にする
+cat > "$KSTUB/yt-dlp" << 'STUB'
+#!/bin/bash
+echo run >> "$KLOG"
+while [ $# -gt 0 ]; do case "$1" in
+  -P) d="$2"; shift ;; -o) o="$2"; shift ;; --audio-format) e="$2"; shift ;;
+  --print-to-file) case "$2" in before*) b="$3" ;; *) a="$3" ;; esac; shift 2 ;; esac; url="$1"; shift; done
+id="${url##*=}"; w="$d/$id-${o#*-}"; w="${w%/*}/曲.${e:-mp4}"
+mkdir -p "${w%/*}"; printf '%s\t%s\n' "${KSRC:-webm}" "$w" >> "$b"
+printf '%s' "$url" > "$w"; printf '%s\t%s\t%s\n' "$url" "$id" "$w" >> "$a"
+STUB
+chmod +x "$KSTUB/yt-dlp"; export KLOG="$KSTUB/log"; : > "$KLOG"
+# shellcheck disable=SC2030,SC2031,SC2329
+k_save() { ( PATH="$KSTUB:$PATH"; TARGET_DIR="$KDIR"; _tag() { [ "$2" == comment ] && cat "$1"; }
+  normalize_file() { echo "NORM"; }
+  set_default_download_options "$1" "${3:-}"; DL_NORM_IN_CONVERT="${KNORM:-}"
+  do_download "https://www.youtube.com/watch?v=$2" "$1" "$KDIR" no; echo "rc=$?" ) 2>&1; }
+yes_ "1 本目は題名のまま保存する" grep -q "rc=0" <<< "$(k_save audio AAAAAAAAAAA)"
+yes_ "題名が同じ別の動画も保存する" grep -q "rc=0" <<< "$(k_save audio BBBBBBBBBBB)"
+eq   "2 本目は動画の ID を付け、1 本目はそのまま" "$(cat "$KDIR/曲.m4a") $(cat "$KDIR/曲 [BBBBBBBBBBB].m4a")" \
+     "https://www.youtube.com/watch?v=AAAAAAAAAAA https://www.youtube.com/watch?v=BBBBBBBBBBB"
+n=$(grep -c run "$KLOG")
+yes_ "同じ動画をもう一度なら 3" grep -q "rc=3" <<< "$(k_save audio BBBBBBBBBBB)"
+eq   "そのとき yt-dlp は呼ばない" "$(grep -c run "$KLOG")" "$n"
+rm -f "$SAVED_LOG"
+yes_ "記録が無くても、同じ動画なら上書きも重複もしない（3）" grep -q "rc=3" <<< "$(k_save audio AAAAAAAAAAA)"
+eq   "ファイルは 2 つのまま" "$(find "$KDIR" -type f | wc -l | tr -d ' ')" "2"
+yes_ "別の形式なら保存する" grep -q "rc=0" <<< "$(k_save audio AAAAAAAAAAA mp3)"
+yes_ "先に保存した M4A は残る" test -f "$KDIR/曲.m4a"
+rm -f "$KDIR/曲.m4a"
+yes_ "ファイルを消したら、もう一度保存できる" grep -q "rc=0" <<< "$(k_save audio AAAAAAAAAAA)"
+no_  "作業フォルダは残さない" test -e "$KDIR/$WORK_DIR_NAME"
+yes_ "元データが初めから MP3 なら、あとから正規化する" grep -q NORM <<< "$(KSRC=mp3 KNORM=mp3 k_save audio CCCCCCCCCCC mp3)"
+no_  "変換の中で正規化したときは、もう一度はしない" grep -q NORM <<< "$(KNORM=mp3 k_save audio DDDDDDDDDDD mp3)"
+eq   "youtu.be と watch?v= は同じ動画とみなす" "$(_saved_key "https://youtu.be/AAAAAAAAAAA?si=x")" "$(_saved_key "https://www.youtube.com/watch?v=AAAAAAAAAAA&list=PL1")"
+rm -rf "$KSTUB" "$KDIR"; unset KLOG
+
+# --------------------------------------------
+section "翻訳の字幕 (_drop_translated_subs)"
+d=$(mktemp -d); touch "$d/曲.ja.srt" "$d/曲.ja-en.srt" "$d/曲.en-US.srt"
+_drop_translated_subs "曲" ja en "$d/曲.ja-en.srt" "$d/曲.ja.srt"
+eq  "ふつうの日本語字幕があれば翻訳は使わない" "${REPLY_SUBS[*]##*/}" "曲.ja.srt"
+no_ "使わない翻訳の字幕ファイルは消す" test -e "$d/曲.ja-en.srt"
+touch "$d/曲.ja-en.srt"
+_drop_translated_subs "曲" ja en "$d/曲.ja-en.srt"
+eq  "翻訳しか無ければ使う" "${REPLY_SUBS[*]##*/}" "曲.ja-en.srt"
+rm -rf "$d"
+
+# --------------------------------------------
+if command -v ffmpeg &>/dev/null && command -v ffprobe &>/dev/null; then
+  section "加工で引き継ぐもの (convert_local_file)"
+  d=$(mktemp -d); ff=(ffmpeg -nostdin -loglevel error -y)
+  if "${ff[@]}" -f lavfi -i sine=d=1 -metadata title=曲A -metadata artist=歌手B -c:a libopus "$d/a.opus" 2>/dev/null; then
+    for k in mp3 m4a flac; do
+      convert_local_file "$d/a.opus" "$d/o.$k" "$k" "" "" "" 2>/dev/null
+      eq "Opus → $k で曲名・アーティストを引き継ぐ" "$(_tag "$d/o.$k" title)/$(_tag "$d/o.$k" artist)" "曲A/歌手B"
+    done
+  fi
+  printf '1\n00:00:00,000 --> 00:00:05,000\nこんにちは\n' > "$d/s.srt"
+  if "${ff[@]}" -f lavfi -i testsrc=d=6:s=64x64 -f lavfi -i sine=d=6 -i "$d/s.srt" -map 0 -map 1 -map 2 \
+       -c:v libx264 -c:a aac -c:s mov_text -metadata:s:s:0 language=jpn "$d/v.mp4" 2>/dev/null; then
+    convert_local_file "$d/v.mp4" "$d/v2.mp4" same "" "" volume=3dB 2>/dev/null
+    eq "音量を変えても字幕が残る" "$(ffprobe -v error -select_streams s -show_entries stream_tags=language -of csv=p=0 "$d/v2.mp4")" "jpn"
+    convert_local_file "$d/v.mp4" "$d/v3.mp4" same 1 3 "" 2>/dev/null
+    yes_ "切り出しても字幕が残る" _has_subs "$d/v3.mp4"
+    eq "切り出した長さは変わらない" "$(_duration "$d/v3.mp4")" "3"
+  fi
+  rm -rf "$d"
+fi
 
 # --------------------------------------------
 section "版の一致"

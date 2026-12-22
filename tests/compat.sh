@@ -109,10 +109,11 @@ fi
 STREAM_FORMAT=$(sed -n "s/^STREAM_FORMAT='\(.*\)'$/\1/p" "$SCRIPT")
 LISTEN_FORMAT=$(sed -n "s/^LISTEN_FORMAT='\(.*\)'$/\1/p" "$SCRIPT")
 LOUDNORM=$(sed -n 's/^LOUDNORM_FILTER="\(.*\)"$/\1/p' "$SCRIPT")
-py_out=$(python3 - "$STREAM_FORMAT" "$LISTEN_FORMAT" "$LOUDNORM" << 'PY' 2>&1
+SUB_LANGS=$(sed -n "s/^SUB_LANGS='\(.*\)'$/\1/p" "$SCRIPT")
+py_out=$(python3 - "$STREAM_FORMAT" "$LISTEN_FORMAT" "$LOUDNORM" "$SUB_LANGS" << 'PY' 2>&1
 import sys
 import yt_dlp
-stream_fmt, listen_fmt, loudnorm = sys.argv[1:4]
+stream_fmt, listen_fmt, loudnorm, sub_langs = sys.argv[1:5]
 cases = {
     '再生': ['-q', '--no-warnings', '--no-playlist', '--playlist-items', '1', '--socket-timeout', '10',
              '-f', stream_fmt, '--merge-output-format', 'mkv', '-o', '-'],
@@ -124,7 +125,9 @@ cases = {
                  '--match-filters', 'live_status!=?is_live & live_status!=?is_upcoming',
                  '--embed-metadata', '--windows-filenames', '--no-mtime', '--progress', '--newline',
                  '--download-sections', '*0:00-1:00', '--force-keyframes-at-cuts',
-                 '--print-to-file', 'after_move:filepath', '/tmp/x', '-o', '%(title).200B.%(ext)s'],
+                 '--print-to-file', 'before_dl:%(ext)s\t%(filename)s', '/tmp/x',
+                 '--print-to-file', 'after_move:%(webpage_url)s\t%(id)s\t%(filepath)s', '/tmp/x',
+                 '-o', '%(id).60B-video-1080/%(title).200B.%(ext)s'],
     '最高画質': ['-S', 'res,fps,vcodec,acodec'],
     '音声保存': ['-x', '--audio-format', 'mp3', '--audio-quality', '0',
                  '--postprocessor-args', f'ExtractAudio:-af {loudnorm} -ar 48000'],
@@ -132,13 +135,27 @@ cases = {
     # Termux（Android）: node を使い、映像と音声が1つになった形式の URL を取り出す
     'Termux の動画再生': ['--js-runtimes', 'node', '-f', 'b', '--print', 'urls'],
     '字幕': ['-q', '--no-warnings', '--ignore-errors', '--skip-download', '--ignore-no-formats-error',
-             '--write-subs', '--write-auto-subs', '--sub-langs', 'ja.*,en.*,-.*-orig', '--convert-subs', 'srt',
+             '--write-subs', '--write-auto-subs', '--sub-langs', sub_langs, '--convert-subs', 'srt',
              '-o', '%(title)s.%(ext)s'],
     '検索': ['--color', 'no_color', '--flat-playlist', '--print',
              '[%(uploader,channel|不明)s] %(title)s [%(duration_string|)s]\t%(id)s\t%(live_status|)s'],
 }
 for fmt in ('mp3', 'm4a', 'best', 'wav', 'flac'):
     cases[f'音声形式 {fmt}'] = ['-x', '--audio-format', fmt]
+# 字幕の言語の選び方: 投稿者の字幕が何言語あっても、翻訳は ja-en / en-ja だけにする
+with yt_dlp.YoutubeDL({'quiet': True, 'writesubtitles': True, 'writeautomaticsub': True,
+                       'subtitleslangs': sub_langs.split(',')}) as ydl:
+    def pick(manual, auto):
+        make = lambda langs: {x: [{'ext': 'vtt', 'url': 'x'}] for x in langs}
+        return sorted(ydl.process_subtitles('x', make(manual), make(auto)) or {})
+    for manual, auto, want in (
+        (['ja', 'en', 'ko'], ['ja-ja', 'ja-en', 'ja-ko', 'en-ja', 'en-ko', 'de-ko'], ['en', 'en-ja', 'ja', 'ja-en']),
+        (['en-US'], ['ja-en-US', 'en-en-US', 'fr-en-US'], ['en-US', 'ja-en-US']),
+        ([], ['ja', 'en', 'en-orig', 'fr'], ['en', 'ja']),
+    ):
+        got = pick(manual, auto)
+        if got != want:
+            print(f'字幕の言語の選び方が期待と違う: {want} / 実際 {got}')
 for name, argv in cases.items():
     try:
         opts = yt_dlp.parse_options(argv + ['--ignore-config', 'https://example.invalid/'])
